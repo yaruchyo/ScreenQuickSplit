@@ -9,6 +9,7 @@ from urllib.parse import unquote, urlsplit
 ROOT = Path(__file__).resolve().parents[4]
 SKILLS = ROOT / ".agents" / "skills"
 EXPECTED = {
+    "screenquicksplit-architecture",
     "screenquicksplit-context",
     "screenquicksplit-development",
     "screenquicksplit-macos",
@@ -65,6 +66,13 @@ def validate() -> list[str]:
     actual = {path.name for path in SKILLS.iterdir() if path.is_dir()}
     if actual != EXPECTED:
         errors.append(f"skill directories: expected {sorted(EXPECTED)}, found {sorted(actual)}")
+
+    agents = ROOT / "AGENTS.md"
+    if agents.is_file():
+        instructions = agents.read_text(encoding="utf-8")
+        for name in sorted(EXPECTED):
+            if f".agents/skills/{name}/SKILL.md" not in instructions:
+                errors.append(f"AGENTS.md: missing skill route {name}")
 
     for name in sorted(EXPECTED):
         path = SKILLS / name / "SKILL.md"

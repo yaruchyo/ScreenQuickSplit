@@ -9,6 +9,7 @@ Read [product contract](references/product.md) and [current status](references/s
 Inspect the working tree before choosing commands; this handbook is not a live
 hardware query.
 
-For implementation use [development](../screenquicksplit-development/SKILL.md).
+Before code changes read [target architecture](../screenquicksplit-architecture/SKILL.md),
+then use [development](../screenquicksplit-development/SKILL.md) for build/tests.
 For display behavior or permission failures use [macOS](../screenquicksplit-macos/SKILL.md).
 Update the status only with source inspection, recorded checks or explicit user observations.

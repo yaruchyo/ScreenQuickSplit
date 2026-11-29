@@ -1,5 +1,10 @@
 # Validation gates
 
+The [target architecture](../../screenquicksplit-architecture/SKILL.md) defines the
+rules for new code. `tools/test.py` first runs its module/import/identity checks and
+the handbook validator; these are structural checks, not proof of concurrency or
+physical-output correctness.
+
 Run `uv run python tools/test.py` for native plus tooling tests, or
 `python3 -B tools/test.py --native-only`. Full Xcode uses `swift test`; CLT lacks
 XCTest, so checked assertion runners execute the same test methods without fetching

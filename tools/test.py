@@ -12,6 +12,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--native-only", action="store_true", help="Skip Python tooling tests")
     args = parser.parse_args()
+    for checker in (
+        ".agents/skills/screenquicksplit-architecture/scripts/check_architecture.py",
+        ".agents/skills/screenquicksplit-development/scripts/validate_repository.py",
+    ):
+        subprocess.run([sys.executable, "-B", str(ROOT / checker)], cwd=ROOT, check=True)
     selected = subprocess.check_output(["/usr/bin/xcode-select", "-p"], text=True).strip()
     if "CommandLineTools" in selected:
         # CLT does not ship XCTest. These execute the same test methods with
