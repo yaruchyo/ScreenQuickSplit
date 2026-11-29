@@ -1,0 +1,55 @@
+import Foundation
+import CoreGraphics
+
+/// The Dell group keeps the same 3440×1440 outline in Full and Split.
+/// Offset is measured along the shared edge, in desktop points.
+public struct SessionLayout {
+    public enum Side: String, CaseIterable { case left, right, above, below }
+    public var side: Side
+    public var offset: CGFloat
+
+    public init(side: Side, offset: CGFloat) { self.side = side; self.offset = offset }
+
+    public func origin(laptop: CGSize) throws -> CGPoint {
+        let span = side == .left || side == .right ? CGFloat(1440) : CGFloat(3440)
+        let laptopSpan = side == .left || side == .right ? laptop.height : laptop.width
+        guard offset.isFinite, offset >= -laptopSpan + 64, offset <= span - 64 else {
+            throw SplitError("Keep at least 64 points of shared edge between MacBook and Dell.")
+        }
+        switch side {
+        case .left: return CGPoint(x: -laptop.width, y: offset)
+        case .right: return CGPoint(x: 3440, y: offset)
+        case .above: return CGPoint(x: offset, y: -laptop.height)
+        case .below: return CGPoint(x: offset, y: 1440)
+        }
+    }
+
+    public static func infer(laptop: CGRect, dell: CGRect) -> SessionLayout {
+        let local = laptop.offsetBy(dx: -dell.minX, dy: -dell.minY)
+        let candidates: [(Side, CGFloat, CGFloat)] = [
+            (.left, abs(local.maxX), local.minY),
+            (.right, abs(local.minX - dell.width), local.minY),
+            (.above, abs(local.maxY), local.minX),
+            (.below, abs(local.minY - dell.height), local.minX),
+        ]
+        let best = candidates.min { $0.1 < $1.1 }!
+        let layout = SessionLayout(side: best.0, offset: best.2)
+        return (try? layout.origin(laptop: laptop.size)) != nil ? layout : SessionLayout(side: .left, offset: 0)
+    }
+
+    /// An 8-point corner intersection keeps the native stream live. Every candidate
+    /// must remain outside usable MacBook space AND all independently shared sources.
+    public static func carrierFrame(screen: CGRect, visible: CGRect, size: CGSize,
+                             sources: [CGRect]) -> CGRect? {
+        let overlap: CGFloat = 8
+        let corners = [
+            CGPoint(x: screen.minX - size.width + overlap, y: screen.maxY - overlap),
+            CGPoint(x: screen.maxX - overlap, y: screen.maxY - overlap),
+            CGPoint(x: screen.minX - size.width + overlap, y: screen.minY - size.height + overlap),
+            CGPoint(x: screen.maxX - overlap, y: screen.minY - size.height + overlap),
+        ]
+        return corners.map { CGRect(origin: $0, size: size) }.first { rect in
+            !rect.intersects(visible) && !sources.contains(where: { rect.intersects($0) })
+        }
+    }
+}

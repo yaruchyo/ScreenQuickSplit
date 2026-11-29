@@ -1,0 +1,191 @@
+import AppKit
+import SessionCore
+import OutputBridge
+import ScreenQuickSplitProtocol
+
+private let sessionDisplayChanged: CGDisplayReconfigurationCallBack = { display, flags, context in
+    // Output-only desktops also disappear from enumeration. Accept removal only
+    // when the callback's up-to-date CG state invalidates the endpoint itself.
+    guard flags.contains(.removeFlag), CGDisplayVendorNumber(display) == 0,
+          CGDisplayCopyDisplayMode(display) == nil, let context else { return }
+    let delegate = Unmanaged<SessionDelegate>.fromOpaque(context).takeUnretainedValue()
+    Task { @MainActor in
+        delegate.backend.displayRemoved(display)
+        delegate.controller.healthCheck()
+        delegate.controller.screenParametersChanged()
+    }
+}
+
+@MainActor
+final class SessionDelegate: NSObject, NSApplicationDelegate {
+    let provider = LegacyNativeAttachment()
+    lazy var backend = RetainedSessionBackend(attachment: provider)
+    lazy var controller = SessionController(backend: backend)
+    var health: Timer?
+    var sleepObserver: NSObjectProtocol?
+    var screenObserver: NSObjectProtocol?
+    var maintenanceRunning = false
+    private var closingTransport = false
+    private var healthInterval: TimeInterval?
+
+    private func scheduleHealth() {
+        let interval: TimeInterval = controller.phase == .idle ? 5 : 0.25
+        guard interval != healthInterval else { return }
+        health?.invalidate(); healthInterval = interval
+        health = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, !self.maintenanceRunning else { return }
+                self.maintenanceRunning = true
+                defer { self.maintenanceRunning = false; self.scheduleHealth() }
+                await self.controller.maintenance()
+            }
+        }
+        health?.tolerance = interval == 5 ? 0.5 : 0.025
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.accessory)
+        CGDisplayRegisterReconfigurationCallback(sessionDisplayChanged,
+            Unmanaged.passUnretained(self).toOpaque())
+        backend.onFailure = { [weak self] in self?.controller.healthCheck(reason: "Source capture stopped.") }
+        scheduleHealth()
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.backend.screenParametersChanged()
+                self?.controller.screenParametersChanged()
+            }
+        }
+        sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.controller.healthCheck(reason: "Session suspended for sleep; attachment must be revalidated.") }
+        }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            while let line = readLine() {
+                let received = ProcessInfo.processInfo.systemUptime
+                guard line.utf8.count < 8192, let data = line.data(using: .utf8),
+                      let request = try? SessionRequest.decode(data) else { continue }
+                Task { @MainActor in await self?.handle(request, received: received) }
+            }
+            Task { @MainActor in self?.requestTransportCleanup() }
+        }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        CGDisplayRemoveReconfigurationCallback(sessionDisplayChanged,
+            Unmanaged.passUnretained(self).toOpaque())
+    }
+
+    private func requestTransportCleanup() {
+        guard !closingTransport else { return }
+        closingTransport = true
+        backend.invalidatePublication()
+        Task { @MainActor in
+            while controller.busy { try? await Task.sleep(nanoseconds: 25_000_000) }
+            while true {
+                do { try await controller.release(); NSApp.terminate(nil); break }
+                catch {
+                    Diagnostics.record("session-exit-recovery-failed", ["error": error.localizedDescription])
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                }
+            }
+        }
+    }
+
+    private func sendReply(_ data: Data) -> Bool {
+        data.withUnsafeBytes { bytes in
+            guard let base = bytes.baseAddress else { return true }
+            var offset = 0
+            while offset < bytes.count {
+                let count = Darwin.write(STDOUT_FILENO, base.advanced(by: offset), bytes.count - offset)
+                if count < 0 && errno == EINTR { continue }
+                guard count > 0 else { return false }
+                offset += count
+            }
+            return true
+        }
+    }
+
+    func handle(_ request: SessionRequest, received: Double) async {
+        defer { scheduleHealth() }
+        guard !closingTransport else { return }
+        let command = request.command.rawValue
+        var error: String?
+        do {
+            switch command {
+            case "status": break
+            case "permissions":
+                guard !controller.busy else { throw SplitError("Session is busy.") }
+                _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
+                _ = CGRequestScreenCaptureAccess()
+            case "prepare":
+                guard !controller.busy else { throw SplitError("Session is busy.") }
+                if !backend.observe().resources {
+                    backend.target = request.displayID
+                }
+                try await controller.prepare()
+            case "full", "split":
+                try await controller.switchMode(SessionCore.WorkspaceMode(rawValue: command)!, receivedAt: received)
+            case "release", "quit": try await controller.release()
+            default: throw SplitError("Unknown native-session command.")
+            }
+        } catch let failure { error = failure.localizedDescription }
+        // One synchronous snapshot scope for health, protocol and diagnostics.
+        backend.beginObservationDecision()
+        defer { backend.endObservationDecision() }
+        var result = controller.status()
+        result["id"] = request.id; result["ok"] = error == nil
+        result["accessibility"] = AXIsProcessTrusted()
+        result["screen_recording"] = CGPreflightScreenCaptureAccess()
+        result["monitors"] = backend.monitorRecords()
+        result["diagnostic"] = backend.diagnostic()
+        result["provider"] = "legacy-process-name-experimental"
+        result["provider_preflight"] = provider.preflight
+        if !provider.available {
+            result["message"] = provider.preflight["error"] as? String ?? "Output attachment is unavailable on this macOS build."
+        }
+        result["attachment_cleanup_pending"] = provider.cleanupPending
+        result["product_acceptance_verified"] = false
+        if let error { result["error"] = error }
+        if command != "status" {
+            Diagnostics.record("native-session-command", ["command": command, "ok": error == nil,
+                "stage": controller.stage, "phase": controller.phase.rawValue,
+                "error": error as Any? ?? NSNull(),
+                "timing": controller.timing as Any? ?? NSNull()])
+        }
+        if let data = try? JSONSerialization.data(withJSONObject: result, options: [.sortedKeys]) {
+            guard sendReply(data + Data([10])) else { requestTransportCleanup(); return }
+        }
+        if command == "quit" && error == nil { NSApp.terminate(nil) }
+    }
+}
+
+@main enum SessionMain {
+    @MainActor static func main() {
+        signal(SIGPIPE, SIG_IGN) // A lost reader requests cleanup; it must not kill the display owner.
+        // Build/identity check only: no display creation, role setter or permissions UI.
+        if CommandLine.arguments.contains("--preflight") {
+            var result = DQSLegacyPreflight() as? [String: Any] ?? [:]
+            result["accessibility"] = AXIsProcessTrusted()
+            result["screen_recording"] = CGPreflightScreenCaptureAccess()
+            result["output_mutations"] = 0
+            if let data = try? JSONSerialization.data(withJSONObject: result, options: [.sortedKeys]) {
+                FileHandle.standardOutput.write(data + Data([10]))
+            }
+            return
+        }
+        let dir = Diagnostics.directory
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true,
+                                                 attributes: [.posixPermissions: 0o700])
+        let lock = open(dir.appendingPathComponent("helper.lock").path, O_CREAT | O_RDWR | O_NOFOLLOW, 0o600)
+        guard lock >= 0, flock(lock, LOCK_EX | LOCK_NB) == 0 else { exit(1) }
+        defer { close(lock) }
+        let app = NSApplication.shared
+        let delegate = SessionDelegate()
+        app.delegate = delegate
+        app.run()
+        withExtendedLifetime(delegate) {}
+    }
+}

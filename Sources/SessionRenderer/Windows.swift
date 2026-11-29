@@ -1,0 +1,423 @@
+import AppKit
+import ApplicationServices
+import SessionCore
+
+/// Only the AX executor accesses element. Other actors carry immutable identity
+/// and geometry, never AX objects or NSWindow/NSRunningApplication instances.
+/// CF retention/release is thread safe; all AX messaging and CFEqual are confined
+/// to the queue. Weak interning preserves identity without retaining closed apps.
+final class AXWindowToken: @unchecked Sendable {
+    let id = UUID()
+    fileprivate let element: AXUIElement
+    fileprivate init(_ element: AXUIElement) { self.element = element }
+}
+
+struct ManagedWindow: Sendable {
+    let token: AXWindowToken
+    let pid: pid_t
+    let frame: CGRect
+    let fullScreen: Bool
+    let appName: String
+}
+
+struct WindowPlacementTarget: Sendable {
+    let window: ManagedWindow
+    let frame: CGRect
+    /// nil requires exact restoration. A bound allows only stable constrained
+    /// dimensions at the requested (or size-clamped) origin on this desktop.
+    var destination: CGRect? = nil
+}
+
+struct WindowPlacementResult: Sendable {
+    var pending: [ManagedWindow]
+    var accepted: [UUID: CGRect] = [:]
+    var constrained: Set<UUID> = []
+    var closed: Set<UUID> = []
+}
+
+private struct AXApplicationSnapshot: Sendable {
+    let pid: pid_t
+    let name: String
+}
+
+private enum AXReadFailure: Error {
+    case response(AXError)
+    case malformed
+    case budget
+}
+
+/// The lock protects cancellation only. Budget accounting and AX state are used
+/// exclusively by the queue. Cancellation waits for the bounded in-flight call
+/// to finish before resuming: a rollback must not race a late setter.
+private final class AXOperation: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stopped = false
+    let deadline: Double
+    var budget: WindowOperationBudget
+    var callCeiling = 0.15 // Queue-confined; only unresolved retries increase it.
+
+    init(duration: Double, calls: Int) {
+        budget = WindowOperationBudget(start: ProcessInfo.processInfo.systemUptime,
+                                       duration: duration, maximumCalls: calls)
+        deadline = budget.deadline
+    }
+
+    var cancelled: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return stopped
+    }
+
+    func cancel() { lock.lock(); stopped = true; lock.unlock() }
+
+    func check() throws {
+        if cancelled { throw CancellationError() }
+    }
+
+    func timeout(until localDeadline: Double? = nil) throws -> Float {
+        try check()
+        let now = ProcessInfo.processInfo.systemUptime
+        let limit = min(callCeiling, localDeadline.map { $0 - now } ?? callCeiling)
+        guard let value = budget.nextCallTimeout(at: now, ceiling: limit) else { throw AXReadFailure.budget }
+        return Float(value)
+    }
+}
+
+private final class AXWindowExecutor: @unchecked Sendable {
+    static let shared = AXWindowExecutor()
+    private let queue = DispatchQueue(label: "local.dellquicksplit.window-access", qos: .userInitiated)
+    private struct WeakToken { weak var value: AXWindowToken? }
+    private var tokens: [pid_t: [WeakToken]] = [:]
+
+    func run<T: Sendable>(_ operation: AXOperation,
+                         _ work: @escaping @Sendable (AXWindowExecutor) throws -> T) async throws -> T {
+        try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            return try await withCheckedThrowingContinuation { continuation in
+                queue.async {
+                    do {
+                        try operation.check()
+                        let result = try work(self)
+                        try operation.check()
+                        continuation.resume(returning: result)
+                    } catch { continuation.resume(throwing: error) }
+                }
+            }
+        } onCancel: { operation.cancel() }
+    }
+
+    private func token(_ element: AXUIElement, pid: pid_t) -> AXWindowToken {
+        dispatchPrecondition(condition: .onQueue(queue))
+        tokens = tokens.compactMapValues {
+            let live = $0.filter { $0.value != nil }
+            return live.isEmpty ? nil : live
+        }
+        if let known = tokens[pid]?.compactMap({ $0.value }).first(where: { CFEqual($0.element, element) }) {
+            return known
+        }
+        let next = AXWindowToken(element)
+        tokens[pid, default: []].append(WeakToken(value: next))
+        return next
+    }
+
+    private func read(_ element: AXUIElement, _ key: String, operation: AXOperation,
+                      until deadline: Double? = nil) throws -> CFTypeRef {
+        dispatchPrecondition(condition: .onQueue(queue))
+        let timeout = try operation.timeout(until: deadline)
+        guard AXUIElementSetMessagingTimeout(element, timeout) == .success else { throw AXReadFailure.malformed }
+        var value: CFTypeRef?
+        let error = AXUIElementCopyAttributeValue(element, key as CFString, &value)
+        guard error == .success else { throw AXReadFailure.response(error) }
+        guard let value else { throw AXReadFailure.malformed }
+        return value
+    }
+
+    private func frame(_ element: AXUIElement, operation: AXOperation,
+                       until deadline: Double? = nil) throws -> CGRect {
+        let p = try read(element, kAXPositionAttribute, operation: operation, until: deadline)
+        let s = try read(element, kAXSizeAttribute, operation: operation, until: deadline)
+        guard CFGetTypeID(p) == AXValueGetTypeID(), CFGetTypeID(s) == AXValueGetTypeID() else {
+            throw AXReadFailure.malformed
+        }
+        var position = CGPoint.zero
+        var size = CGSize.zero
+        guard AXValueGetValue(p as! AXValue, .cgPoint, &position),
+              AXValueGetValue(s as! AXValue, .cgSize, &size),
+              position.x.isFinite, position.y.isFinite, size.width.isFinite, size.height.isFinite,
+              size.width > 0, size.height > 0 else { throw AXReadFailure.malformed }
+        return CGRect(origin: position, size: size)
+    }
+
+    func inspect(_ app: AXApplicationSnapshot, regions: [CGRect], attempt: Int,
+                 operation: AXOperation) throws -> [ManagedWindow] {
+        operation.callCeiling = min(0.45, 0.15 * Double(attempt))
+        let deadline = min(operation.deadline, ProcessInfo.processInfo.systemUptime + 0.8)
+        let application = AXUIElementCreateApplication(app.pid)
+        guard let list = try read(application, kAXWindowsAttribute, operation: operation, until: deadline) as? [AXUIElement] else {
+            throw AXReadFailure.malformed
+        }
+        // CG established an on-screen ordinary window for this app. An empty AX
+        // list while it catches up is not proof there is nothing to protect.
+        guard !list.isEmpty else { throw AXReadFailure.response(.cannotComplete) }
+        var found: [ManagedWindow] = []
+        for element in list {
+            guard let subrole = try read(element, kAXSubroleAttribute, operation: operation, until: deadline) as? String else {
+                throw AXReadFailure.malformed
+            }
+            guard subrole == kAXStandardWindowSubrole || subrole == kAXDialogSubrole else { continue }
+            guard let minimized = try read(element, kAXMinimizedAttribute, operation: operation, until: deadline) as? Bool else {
+                throw AXReadFailure.malformed
+            }
+            if minimized { continue }
+            // An unreadable frame is not evidence that the window is elsewhere.
+            let rect = try frame(element, operation: operation, until: deadline)
+            guard regions.contains(where: { Geometry.containsCenter($0, rect) }) else { continue }
+            let fullScreen: Bool
+            do {
+                guard let value = try read(element, "AXFullScreen", operation: operation, until: deadline) as? Bool else {
+                    throw AXReadFailure.malformed
+                }
+                fullScreen = value
+            } catch AXReadFailure.response(let error) where error == .attributeUnsupported || error == .noValue {
+                // AXFullScreen is optional (notably for dialogs); IPC failure is not.
+                fullScreen = false
+            }
+            found.append(ManagedWindow(token: token(element, pid: app.pid), pid: app.pid,
+                                       frame: rect, fullScreen: fullScreen, appName: app.name))
+        }
+        return found
+    }
+
+    private enum Observation { case frame(CGRect), closed, unreadable }
+
+    private func observe(_ window: ManagedWindow, operation: AXOperation) throws -> Observation {
+        do { return .frame(try frame(window.token.element, operation: operation)) }
+        catch is CancellationError { throw CancellationError() }
+        catch {
+            // Only a successful fresh membership query can prove closure. Never
+            // infer it from cannotComplete, invalidUIElement or a timeout alone.
+            do {
+                let app = AXUIElementCreateApplication(window.pid)
+                guard let list = try read(app, kAXWindowsAttribute, operation: operation) as? [AXUIElement] else { return .unreadable }
+                return list.contains { CFEqual($0, window.token.element) } ? .unreadable : .closed
+            } catch is CancellationError { throw CancellationError() }
+            catch { return .unreadable }
+        }
+    }
+
+    private func set(_ element: AXUIElement, _ key: String, _ value: AXValue,
+                     operation: AXOperation) throws {
+        let timeout = try operation.timeout()
+        guard AXUIElementSetMessagingTimeout(element, timeout) == .success else { throw AXReadFailure.malformed }
+        let error = AXUIElementSetAttributeValue(element, key as CFString, value)
+        guard error == .success else { throw AXReadFailure.response(error) }
+    }
+
+    private func move(_ target: WindowPlacementTarget, previous: CGRect?, operation: AXOperation) throws {
+        var size = target.frame.size
+        var point = target.frame.origin
+        if let previous, let destination = target.destination,
+           previous.width <= destination.width, previous.height <= destination.height {
+            point = Geometry.clamp(CGRect(origin: point, size: previous.size), to: destination).origin
+        }
+        guard let sizeValue = AXValueCreate(.cgSize, &size), let position = AXValueCreate(.cgPoint, &point) else { return }
+        // A read-only size does not prohibit positioning. Every setter consumes
+        // the same absolute budget, and every outcome still requires readback.
+        for (key, value) in [(kAXSizeAttribute, sizeValue), (kAXPositionAttribute, position), (kAXSizeAttribute, sizeValue)] {
+            do { try set(target.window.token.element, key, value, operation: operation) }
+            catch is CancellationError { throw CancellationError() }
+            catch AXReadFailure.budget { return }
+            catch { continue }
+        }
+    }
+
+    struct Pass: Sendable {
+        var accepted: [UUID: CGRect] = [:]
+        var constrained: Set<UUID> = []
+        var closed: Set<UUID> = []
+        var observed: [UUID: CGRect] = [:]
+    }
+
+    func place(_ targets: [WindowPlacementTarget], previous: [UUID: CGRect],
+               attempts: [UUID: Int], operation: AXOperation, issueMoves: Bool = true) throws -> Pass {
+        var result = Pass()
+        for target in targets {
+            try operation.check()
+            let id = target.window.token.id
+            operation.callCeiling = min(0.35, 0.15 + 0.10 * Double(max(0, attempts[id, default: 1] - 1)))
+            let first = try observe(target.window, operation: operation)
+            if case .closed = first { result.closed.insert(id); continue }
+            if case .frame(let actual) = first,
+               WindowPlacementAcceptance.evaluate(actual: actual, requested: target.frame,
+                                                  destination: target.destination) == .exact {
+                result.accepted[id] = actual
+                continue
+            }
+            if issueMoves { try move(target, previous: previous[id], operation: operation) }
+            let observation = issueMoves ? try observe(target.window, operation: operation) : first
+            switch observation {
+            case .closed: result.closed.insert(id)
+            case .unreadable: break
+            case .frame(let actual):
+                result.observed[id] = actual
+                let stableSize = previous[id].map {
+                    abs($0.width - actual.width) <= 3 && abs($0.height - actual.height) <= 3
+                } ?? false
+                if let acceptance = WindowPlacementAcceptance.evaluate(actual: actual, requested: target.frame,
+                    destination: target.destination, allowConstrainedSize: stableSize && attempts[id, default: 0] >= 2) {
+                    result.accepted[id] = actual
+                    if acceptance == .constrainedSize { result.constrained.insert(id) }
+                }
+            }
+        }
+        return result
+    }
+
+    func focus(operation: AXOperation) throws -> AXWindowToken? {
+        let system = AXUIElementCreateSystemWide()
+        let value = try read(system, kAXFocusedUIElementAttribute, operation: operation)
+        guard CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        let element = value as! AXUIElement
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(element, &pid) == .success else { return nil }
+        return token(element, pid: pid)
+    }
+}
+
+@MainActor
+enum WindowAccess {
+    static func windows(in regions: [CGRect]) async throws -> [ManagedWindow] {
+        try Task.checkCancellation()
+        guard let visible = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+            as? [[String: Any]] else {
+            throw SplitError("Cannot inspect on-screen windows. Nothing was moved.")
+        }
+        let owners = Set(visible.compactMap { info -> pid_t? in
+            guard (info[kCGWindowLayer as String] as? Int) == 0,
+                  let bounds = info[kCGWindowBounds as String] as? [String: Any],
+                  let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary),
+                  regions.contains(where: { Geometry.containsCenter($0, rect) }) else { return nil }
+            return info[kCGWindowOwnerPID as String] as? pid_t
+        })
+        // Snapshot Cocoa on MainActor. Only these values cross to the AX queue.
+        let apps = NSWorkspace.shared.runningApplications.compactMap { app -> AXApplicationSnapshot? in
+            let pid = app.processIdentifier
+            guard pid != getpid(), pid != getppid(), app.activationPolicy == .regular,
+                  !app.isHidden, owners.contains(pid) else { return nil }
+            return AXApplicationSnapshot(pid: pid, name: app.localizedName ?? "Application")
+        }
+        let operation = AXOperation(duration: 4, calls: 768)
+        var policy = WindowPlacementPolicy(ids: apps.map { $0.pid }, start: ProcessInfo.processInfo.systemUptime,
+                                           duration: 4, maximumAttempts: 3)
+        var found: [ManagedWindow] = []
+        var terminal = Set<pid_t>()
+        var round = 0
+        while !policy.pending.isEmpty {
+            var attempted = false
+            for app in apps where policy.pending.contains(app.pid) && !terminal.contains(app.pid) {
+                try Task.checkCancellation()
+                guard policy.beginAttempt(app.pid, at: ProcessInfo.processInfo.systemUptime) else { continue }
+                attempted = true
+                let attempt = policy.attempts[app.pid, default: 1]
+                do {
+                    let windows = try await AXWindowExecutor.shared.run(operation) {
+                        try $0.inspect(app, regions: regions, attempt: attempt, operation: operation)
+                    }
+                    found.append(contentsOf: windows)
+                    policy.accept(app.pid)
+                } catch is CancellationError { policy.cancel(); throw CancellationError() }
+                catch AXReadFailure.response(let error) where error != .cannotComplete && error != .invalidUIElement {
+                    // A permanent attribute/permission failure still fails closed.
+                    terminal.insert(app.pid)
+                } catch { /* Retry only these unresolved applications. */ }
+            }
+            if !attempted || policy.pending.isEmpty { break }
+            round += 1
+            try await pause(until: operation.deadline, seconds: Double(round) * 0.12)
+        }
+        guard policy.pending.isEmpty else { throw inspectionError(apps.filter { policy.pending.contains($0.pid) }) }
+        return found
+    }
+
+    private static func inspectionError(_ apps: [AXApplicationSnapshot]) -> SplitError {
+        SplitError("Cannot inspect windows in \(Set(apps.map { $0.name }).sorted().joined(separator: ", ")). Nothing was moved.")
+    }
+
+    static func same(_ a: ManagedWindow, _ b: ManagedWindow) -> Bool { a.token.id == b.token.id }
+
+    static func applications(_ windows: [ManagedWindow]) -> String {
+        Set(windows.map { $0.appName }).sorted().joined(separator: ", ")
+    }
+
+    static func apply(_ targets: [WindowPlacementTarget], timeout: Double = 2.4) async throws -> WindowPlacementResult {
+        let operation = AXOperation(duration: timeout, calls: 512)
+        var policy = WindowPlacementPolicy(ids: targets.map { $0.window.token.id },
+            start: ProcessInfo.processInfo.systemUptime, duration: timeout)
+        var result = WindowPlacementResult(pending: targets.map { $0.window })
+        var previous: [UUID: CGRect] = [:]
+        var round = 0
+        while !policy.pending.isEmpty {
+            try Task.checkCancellation()
+            let running = Set(NSWorkspace.shared.runningApplications.map { $0.processIdentifier })
+            for target in targets where policy.pending.contains(target.window.token.id) && !running.contains(target.window.pid) {
+                policy.accept(target.window.token.id)
+                result.closed.insert(target.window.token.id)
+            }
+            let pending = targets.filter {
+                policy.beginAttempt($0.window.token.id, at: ProcessInfo.processInfo.systemUptime)
+            }
+            if pending.isEmpty { break }
+            let attempts = policy.attempts
+            let prior = previous
+            let pass = try await AXWindowExecutor.shared.run(operation) {
+                try $0.place(pending, previous: prior, attempts: attempts, operation: operation)
+            }
+            for id in pass.accepted.keys { policy.accept(id) }
+            for id in pass.closed { policy.accept(id) }
+            result.accepted.merge(pass.accepted) { _, next in next }
+            result.constrained.formUnion(pass.constrained)
+            result.closed.formUnion(pass.closed)
+            // A failed read breaks stability; old geometry cannot license a size
+            // exception after an unreadable pass.
+            previous = pass.observed
+            if policy.pending.isEmpty { break }
+            round += 1
+            // Fast healthy path has no delay. Pending windows get a settling
+            // interval before each reissue rather than four immediate setters.
+            try await pause(until: operation.deadline, seconds: min(0.48, 0.12 * pow(2, Double(round - 1))))
+        }
+        if !policy.pending.isEmpty, ProcessInfo.processInfo.systemUptime < operation.deadline {
+            // The last asynchronous setter gets a settled readback too. This is
+            // verification only and cannot replenish either retry or call budget.
+            let pending = targets.filter { policy.pending.contains($0.window.token.id) }
+            let prior = previous
+            let attempts = policy.attempts
+            let pass = try await AXWindowExecutor.shared.run(operation) {
+                try $0.place(pending, previous: prior, attempts: attempts, operation: operation, issueMoves: false)
+            }
+            for id in pass.accepted.keys { policy.accept(id) }
+            for id in pass.closed { policy.accept(id) }
+            result.accepted.merge(pass.accepted) { _, next in next }
+            result.constrained.formUnion(pass.constrained)
+            result.closed.formUnion(pass.closed)
+        }
+        try Task.checkCancellation()
+        result.pending = targets.filter { policy.pending.contains($0.window.token.id) }.map { $0.window }
+        return result
+    }
+
+    static func place(_ windows: [ManagedWindow], from source: CGRect, into destination: CGRect) async throws -> WindowPlacementResult {
+        try await apply(windows.map { WindowPlacementTarget(window: $0,
+            frame: Geometry.fit($0.frame, from: source, to: destination), destination: destination) })
+    }
+
+    static func focus() async -> AXWindowToken? {
+        let operation = AXOperation(duration: 0.02, calls: 1)
+        return try? await AXWindowExecutor.shared.run(operation) { try $0.focus(operation: operation) }
+    }
+
+    private static func pause(until deadline: Double, seconds: Double) async throws {
+        let remaining = min(seconds, deadline - ProcessInfo.processInfo.systemUptime)
+        if remaining > 0 { try await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000)) }
+        try Task.checkCancellation()
+    }
+}

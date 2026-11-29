@@ -1,0 +1,86 @@
+import XCTest
+import CoreGraphics
+@testable import SessionCore
+
+final class SessionDesktopLayoutTests: XCTestCase {
+    let initial = SessionDesktopLayout(mode: .split,
+        presentation: CGRect(x: 0, y: 0, width: 2560, height: 1440),
+        privateDesktop: CGRect(x: 2560, y: 0, width: 880, height: 1440),
+        laptop: CGRect(x: -1512, y: 666, width: 1512, height: 982), primary: .presentation)
+
+    func testNativeSettingsLaptopOriginsCarryAcrossModes() {
+        for origin in [CGPoint(x: -1512, y: 330), CGPoint(x: 3440, y: 100),
+                       CGPoint(x: 200, y: -982), CGPoint(x: -100, y: 1440)] {
+            var memory = SessionLayoutMemory()
+            memory.record(initial.converted(to: .full)); memory.record(initial)
+            var moved = initial; moved.laptop.origin = origin
+            memory.acceptExternal(moved)
+            XCTAssertEqual(memory.target(.split), moved)
+            XCTAssertEqual(memory.target(.full)?.laptop.origin, origin)
+        }
+    }
+
+    func testPrivateLeftAndPrimaryChangesRetainModeMemory() throws {
+        var swapped = initial
+        swapped.privateDesktop.origin = CGPoint(x: -880, y: 50)
+        swapped.laptop.origin = CGPoint(x: 2560, y: -200)
+        XCTAssertTrue(swapped.privateFirst)
+        var memory = SessionLayoutMemory()
+        memory.record(initial.converted(to: .full)); memory.record(swapped)
+        let full = try XCTUnwrap(memory.target(.full)); memory.record(full)
+        XCTAssertEqual(memory.target(.split), swapped)
+        var moved = full; moved.laptop.origin.y += 150
+        memory.acceptExternal(moved)
+        XCTAssertEqual(memory.target(.split)?.privateDesktop, swapped.privateDesktop)
+        XCTAssertEqual(memory.target(.split)?.laptop.minY, swapped.laptop.minY + 150)
+        var primary = initial; primary.primary = .laptop
+        let normalized = primary.normalized()
+        XCTAssertEqual(normalized.laptop.origin, .zero)
+        XCTAssertEqual(normalized.presentation.origin, CGPoint(x: 1512, y: -666))
+        let frame = CGRect(x: 100, y: 100, width: 640, height: 480)
+        XCTAssertEqual(initial.owner(of: frame), .presentation)
+        XCTAssertEqual(initial.rebased(frame, role: .presentation, to: normalized).origin,
+                       CGPoint(x: 1612, y: -566))
+        swapped.primary = .privateDesktop
+        let collapsed = swapped.converted(to: .full)
+        XCTAssertEqual(collapsed.primary, .presentation)
+        XCTAssertEqual(collapsed.presentation.origin, .zero)
+        XCTAssertEqual(collapsed.privateDesktop, collapsed.presentation)
+    }
+
+    func testLogicalVerticalLayoutStillComposesNativeHorizontalPixels() {
+        var vertical = initial; vertical.privateDesktop.origin = CGPoint(x: 300, y: -1440)
+        var memory = SessionLayoutMemory(); memory.record(vertical)
+        XCTAssertEqual(memory.target(.split), vertical)
+        let panel = CGRect(x: 0, y: 0, width: 3440, height: 1440)
+        let normal = SessionDesktopLayout.compositionRects(in: panel, split: true, privateFirst: false)
+        let reversed = SessionDesktopLayout.compositionRects(in: panel, split: true, privateFirst: true)
+        XCTAssertEqual(normal, [initial.presentation, initial.privateDesktop])
+        XCTAssertEqual(reversed[0], CGRect(x: 880, y: 0, width: 2560, height: 1440))
+        XCTAssertEqual(reversed[1], CGRect(x: 0, y: 0, width: 880, height: 1440))
+        XCTAssertTrue(reversed[0].intersection(reversed[1]).isEmpty)
+        XCTAssertEqual(reversed[0].union(reversed[1]), panel)
+        XCTAssertEqual(SessionDesktopLayout.compositionRects(in: panel, split: false, privateFirst: true), [panel])
+    }
+
+    func testCarrierCornersAndDisconnectedLayoutRefusal() throws {
+        let size = CGSize(width: 1512, height: 982)
+        let inferred = SessionLayout.infer(laptop: CGRect(origin: .zero, size: size),
+            dell: CGRect(x: 1512, y: -626, width: 3440, height: 1440))
+        XCTAssertEqual(inferred.side, .left); XCTAssertEqual(inferred.offset, 626)
+        XCTAssertEqual(try inferred.origin(laptop: size), CGPoint(x: -1512, y: 626))
+        for side in SessionLayout.Side.allCases {
+            let origin = try SessionLayout(side: side, offset: 0).origin(laptop: size)
+            let laptop = CGRect(origin: origin, size: size)
+            let group = CGRect(x: 0, y: 0, width: 3440, height: 1440)
+            XCTAssertTrue(laptop.intersection(group).isEmpty)
+            let screen = CGRect(x: origin.x, y: 1440 - laptop.maxY, width: size.width, height: size.height)
+            let visible = CGRect(x: screen.minX, y: screen.minY + 24, width: size.width, height: size.height - 56)
+            let carrier = try XCTUnwrap(SessionLayout.carrierFrame(screen: screen, visible: visible,
+                size: CGSize(width: 1720, height: 720), sources: [group]))
+            XCTAssertFalse(carrier.intersects(group)); XCTAssertFalse(carrier.intersects(visible))
+            XCTAssertEqual(screen.intersection(carrier).size, CGSize(width: 8, height: 8))
+        }
+        XCTAssertThrowsError(try SessionLayout(side: .left, offset: 1440).origin(laptop: size))
+    }
+}

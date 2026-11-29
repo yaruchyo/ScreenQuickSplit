@@ -1,0 +1,182 @@
+import AppKit
+import SessionCore
+
+/// Records intent per AX window, never per application. Temporary placement is
+/// restored only if the user left the window at the accepted temporary rectangle.
+@MainActor
+final class SessionWindowMemory {
+    struct Saved {
+        let window: ManagedWindow
+        let original: CGRect
+        let temporary: CGRect
+    }
+    struct Initial {
+        let window: ManagedWindow
+        let physicalID: CGDirectDisplayID
+        let local: CGRect
+    }
+    var initial: [Initial] = []
+    var parked: [Saved] = []
+    var fitted: [Saved] = []
+    var before: [(ManagedWindow, CGRect)] = []
+    private var destinations: [WindowPlacementTarget] = []
+    private var parkedPrivateBounds: CGRect?
+
+    func checkpoint(_ config: PhysicalConfiguration) async throws {
+        let windows = try await WindowAccess.windows(in: config.entries.map { $0.bounds })
+        try requireWindowed(windows)
+        initial = windows.compactMap { window in
+            guard let screen = config.entries.first(where: { Geometry.containsCenter($0.bounds, window.frame) }) else { return nil }
+            return Initial(window: window, physicalID: screen.id,
+                           local: window.frame.offsetBy(dx: -screen.bounds.minX, dy: -screen.bounds.minY))
+        }
+    }
+
+    func initialPlacement(dell: CGDirectDisplayID, presentation: CGDirectDisplayID) async throws {
+        let targets = initial.map { entry -> WindowPlacementTarget in
+            let id = entry.physicalID == dell ? presentation : entry.physicalID
+            let bounds = CGDisplayBounds(id)
+            return WindowPlacementTarget(window: entry.window,
+                frame: entry.local.offsetBy(dx: bounds.minX, dy: bounds.minY),
+                destination: entry.physicalID == dell ? bounds : nil)
+        }
+        _ = try await applyPlacement(targets)
+    }
+
+    private func requireWindowed(_ windows: [ManagedWindow]) throws {
+        guard !windows.contains(where: { $0.fullScreen }) else {
+            throw SplitError("Leave native fullscreen before changing workspace topology.")
+        }
+    }
+
+    func beforeSwitch(_ desired: WorkspaceMode, desktops: [VirtualDesktop], laptop: CGDirectDisplayID,
+                      currentLayout: SessionDesktopLayout, targetLayout: SessionDesktopLayout) async throws {
+        let primary = desktops[0].bounds
+        let side = desired == .full ? desktops[1].bounds : .zero
+        let windows = try await WindowAccess.windows(in: [CGDisplayBounds(laptop), primary] + (desired == .full ? [side] : []))
+        try requireWindowed(windows)
+        before = windows.map { ($0, $0.frame) }
+        destinations = before.map { window, frame in
+            guard let role = currentLayout.owner(of: frame) else { return WindowPlacementTarget(window: window, frame: frame) }
+            return WindowPlacementTarget(window: window,
+                frame: currentLayout.rebased(frame, role: role, to: targetLayout), destination: targetLayout.rect(role))
+        }
+        // Decide restoration intent before modesetting can relocate windows.
+        let restores = (desired == .split ? parked : fitted).filter { entry in
+            windows.contains { WindowAccess.same($0, entry.window) && Geometry.close($0.frame, entry.temporary) }
+        }
+        // Fit in the current Presentation coordinates before its mode changes.
+        // A user-selected primary desktop need not leave Presentation at (0,0).
+        let fitting = CGRect(x: primary.minX, y: primary.minY + 28, width: 2560, height: 1412)
+        let moving = windows.filter {
+            desired == .full ? Geometry.containsCenter(side, $0.frame) :
+                (Geometry.containsCenter(primary, $0.frame) &&
+                    !Geometry.contained($0.frame, in: fitting))
+        }
+        let destination = desired == .full ? SessionTopology.usable(laptop) :
+            fitting
+        let placement = try await WindowAccess.place(moving, from: desired == .full ? side : primary, into: destination)
+        if !placement.pending.isEmpty {
+            try await restoreBeforeFailure("Window placement failed before topology change: \(WindowAccess.applications(placement.pending)).")
+        }
+        recordConstrained(placement, targets: moving)
+        var saved: [Saved] = []
+        for window in moving {
+            if placement.closed.contains(window.token.id) { continue }
+            guard let accepted = placement.accepted[window.token.id] else {
+                try await restoreBeforeFailure("Cannot verify temporary window placement in \(window.appName).")
+            }
+            let role: SessionDesktopRole = desired == .full ? .laptop : .presentation
+            let final = currentLayout.rebased(accepted, role: role, to: targetLayout)
+            let original = desired == .split ? currentLayout.rebased(
+                window.frame, role: .presentation, to: targetLayout) : window.frame
+            saved.append(Saved(window: window, original: original, temporary: final))
+            destinations.removeAll { WindowAccess.same($0.window, window) }
+            destinations.append(WindowPlacementTarget(window: window, frame: final, destination: targetLayout.rect(role)))
+        }
+        for entry in restores {
+            destinations.removeAll { WindowAccess.same($0.window, entry.window) }
+            let original: CGRect
+            if desired == .split, let old = parkedPrivateBounds {
+                original = entry.original.offsetBy(dx: targetLayout.privateDesktop.minX - old.minX,
+                                                   dy: targetLayout.privateDesktop.minY - old.minY)
+            } else {
+                original = currentLayout.rebased(entry.original, role: .presentation, to: targetLayout)
+            }
+            // Replaying a user's original placement must remain exact.
+            destinations.append(WindowPlacementTarget(window: entry.window, frame: original))
+        }
+        if desired == .full { parked = saved; parkedPrivateBounds = side; fitted = [] }
+        else { fitted = saved; parked = [] }
+    }
+
+    func afterSwitch() async throws {
+        let accepted = try await applyPlacement(destinations)
+        // Preserve the actual accepted rectangle, not a claimed exact target.
+        // Otherwise a constrained application can never match restoration intent.
+        parked = parked.map { Saved(window: $0.window, original: $0.original,
+            temporary: accepted[$0.window.token.id] ?? $0.temporary) }
+        fitted = fitted.map { Saved(window: $0.window, original: $0.original,
+            temporary: accepted[$0.window.token.id] ?? $0.temporary) }
+    }
+
+    func rebaseTemporaryLaptop(dx: CGFloat, dy: CGFloat) {
+        parked = parked.map { Saved(window: $0.window, original: $0.original,
+            temporary: $0.temporary.offsetBy(dx: dx, dy: dy)) }
+    }
+
+    /// Settings already moves user windows. Rebase memory only; never replay old
+    /// global AX coordinates over the arrangement the user just chose.
+    func rebaseForArrangement(from old: SessionDesktopLayout, to next: SessionDesktopLayout) {
+        rebaseTemporaryLaptop(dx: next.laptop.minX - old.laptop.minX,
+                              dy: next.laptop.minY - old.laptop.minY)
+        fitted = fitted.map { Saved(window: $0.window,
+            original: old.rebased($0.original, role: .presentation, to: next),
+            temporary: old.rebased($0.temporary, role: .presentation, to: next)) }
+    }
+
+    func evacuate(desktops: [VirtualDesktop], dell: CGDirectDisplayID, laptop: CGDirectDisplayID) async throws {
+        let active = desktops.filter { CGDisplayIsActive($0.id) != 0 && CGDisplayMirrorsDisplay($0.id) == 0 }
+        let windows = try await WindowAccess.windows(in: active.map { $0.bounds })
+        try requireWindowed(windows)
+        let targets = windows.map { window -> WindowPlacementTarget in
+            let source = active.first { Geometry.containsCenter($0.bounds, window.frame) }
+            let privateWindow = source?.id == desktops.last?.id
+            let target = SessionTopology.usable(privateWindow ? laptop : dell)
+            return WindowPlacementTarget(window: window,
+                frame: Geometry.fit(window.frame, from: source?.bounds ?? target, to: target), destination: target)
+        }
+        let result = try await WindowAccess.apply(targets)
+        recordConstrained(result, targets: windows)
+        if !result.pending.isEmpty {
+            throw SplitError("Window evacuation failed in \(WindowAccess.applications(result.pending)); retained desktops remain available.")
+        }
+    }
+
+    func apply(_ targets: [(ManagedWindow, CGRect)]) async throws {
+        _ = try await applyPlacement(targets.map { WindowPlacementTarget(window: $0.0, frame: $0.1) })
+    }
+
+    private func applyPlacement(_ targets: [WindowPlacementTarget]) async throws -> [UUID: CGRect] {
+        let result = try await WindowAccess.apply(targets)
+        recordConstrained(result, targets: targets.map { $0.window })
+        guard result.pending.isEmpty else {
+            throw SplitError("Window geometry needs recovery: \(WindowAccess.applications(result.pending)).")
+        }
+        return result.accepted
+    }
+
+    private func restoreBeforeFailure(_ message: String) async throws -> Never {
+        do { try await apply(before) }
+        catch { throw SplitError("\(message) Restoration also needs recovery: \(error.localizedDescription)") }
+        throw SplitError(message)
+    }
+
+    private func recordConstrained(_ result: WindowPlacementResult, targets: [ManagedWindow]) {
+        guard !result.constrained.isEmpty else { return }
+        Diagnostics.record("window-placement-constrained-size", [
+            "applications": WindowAccess.applications(targets.filter { result.constrained.contains($0.token.id) }),
+            "exact_geometry": false, "contained_in_intended_desktop": true,
+        ])
+    }
+}
