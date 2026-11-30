@@ -4,6 +4,17 @@ The current distribution is an **arm64, ad-hoc-signed, non-notarized prerelease*
 No Apple Developer membership or signing secrets are used. Local development builds
 continue to use their configured persistent identity unless explicitly overridden.
 
+The repository's [Business Source License 1.1](../LICENSE), including its parameters
+and future MIT text, is copied into the application and DMG as `LICENSE.txt`.
+Packaging verifies both copies against the repository license. Rebuild the app
+after a license change before packaging it.
+
+Each specific version transitions to MIT four years after its first public
+distribution under BSL. Preserve public commit/release dates: publishing source
+can start that period before a binary release. A later release does not reset an
+older version's period. The Additional Use Grant permits personal, noncommercial
+production use; the standard BSL terms also permit everyone's non-production use.
+
 ## Local verification
 
 Use Python 3.12/3.13, Xcode or Command Line Tools, and `uv`:

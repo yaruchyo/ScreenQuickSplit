@@ -29,6 +29,7 @@ def packaging(tmp_path, monkeypatch):
             stage = Path(command[command.index("-srcfolder") + 1])
             assert os.readlink(stage / "Applications") == "/Applications"
             assert (stage / "Getting Started.txt").read_text() == dmg.GETTING_STARTED
+            assert (stage / "LICENSE.txt").read_bytes() == (dmg.ROOT / "LICENSE").read_bytes()
             assert (stage / dmg.APP_BUNDLE_NAME / "payload").read_text() == "app"
             Path(command[-1]).write_bytes(b"verified image bytes")
         return subprocess.CompletedProcess(command, 0)
@@ -92,6 +93,25 @@ def test_wrong_binary_architecture_rejected(tmp_path, monkeypatch):
         dmg.verify_application(tmp_path)
 
 
+@pytest.mark.parametrize("license_state", ["current", "outdated", "missing"])
+def test_application_license_must_match_repository(tmp_path, monkeypatch, license_state):
+    monkeypatch.setattr(dmg, "validate_bundle", lambda _: {})
+    monkeypatch.setattr(dmg, "metadata", lambda *args, **kwargs: {})
+    monkeypatch.setattr(dmg.subprocess, "check_output", lambda *args, **kwargs: "arm64")
+    license_path = tmp_path / "Contents/Resources/LICENSE.txt"
+    license_path.parent.mkdir(parents=True)
+    if license_state == "current":
+        license_path.write_bytes((dmg.ROOT / "LICENSE").read_bytes())
+        assert dmg.verify_application(tmp_path) == {}
+    elif license_state == "outdated":
+        license_path.write_text("outdated license")
+        with pytest.raises(RuntimeError, match="Application license differs"):
+            dmg.verify_application(tmp_path)
+    else:
+        with pytest.raises(FileNotFoundError):
+            dmg.verify_application(tmp_path)
+
+
 def test_mounted_image_detached_after_validation_failure(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(dmg.subprocess, "run", lambda command, **kwargs: calls.append(command))
@@ -117,3 +137,29 @@ def test_mounted_content_must_have_exact_manifest(tmp_path, monkeypatch):
     (tmp_path / "unexpected.txt").touch()
     with pytest.raises(RuntimeError, match="Unexpected image contents"):
         dmg.verify_image(tmp_path / "test.dmg", workspace=tmp_path)
+
+
+@pytest.mark.parametrize("current_license", [True, False])
+def test_mounted_license_must_match_repository(tmp_path, monkeypatch, current_license):
+    from contextlib import contextmanager
+
+    monkeypatch.setattr(dmg.subprocess, "run", lambda *args, **kwargs: None)
+    monkeypatch.setattr(dmg.subprocess, "check_output",
+                        lambda *args, **kwargs: plistlib.dumps({"Format": "UDZO"}))
+    monkeypatch.setattr(dmg, "verify_application", lambda *args: {})
+
+    @contextmanager
+    def mount(*args):
+        yield tmp_path
+
+    monkeypatch.setattr(dmg, "mounted", mount)
+    (tmp_path / dmg.APP_BUNDLE_NAME).mkdir()
+    (tmp_path / "Applications").symlink_to("/Applications")
+    (tmp_path / "Getting Started.txt").write_text(dmg.GETTING_STARTED)
+    (tmp_path / "LICENSE.txt").write_bytes(
+        (dmg.ROOT / "LICENSE").read_bytes() if current_license else b"outdated license")
+    if current_license:
+        dmg.verify_image(tmp_path / "test.dmg", workspace=tmp_path)
+    else:
+        with pytest.raises(RuntimeError, match="DMG license differs"):
+            dmg.verify_image(tmp_path / "test.dmg", workspace=tmp_path)

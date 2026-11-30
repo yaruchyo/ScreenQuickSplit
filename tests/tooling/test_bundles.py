@@ -90,7 +90,7 @@ def test_assembly_is_native_one_helper_and_keeps_metadata(tmp_path, no_codesign)
     for name in (bundles.APP_NAME, bundles.HELPER_NAME):
         (binaries / name).write_bytes(b"native test product")
     destination = tmp_path / "staged.app"
-    build.assemble(destination, binaries, build.ROOT / "resources/macos")
+    build.assemble(destination, binaries, build.ROOT / "resources/macos", build.ROOT / "LICENSE")
     bundles.validate_bundle(destination)
     for app, executable, metadata in (
         (destination, bundles.APP_NAME, "AppInfo.plist"),
@@ -102,6 +102,8 @@ def test_assembly_is_native_one_helper_and_keeps_metadata(tmp_path, no_codesign)
             binaries / executable).read_bytes()
     icon = destination / "Contents/Resources/ScreenQuickSplit.icns"
     assert icon.read_bytes()[:4] == b"icns"
+    assert (destination / "Contents/Resources/LICENSE.txt").read_bytes() == (
+        build.ROOT / "LICENSE").read_bytes()
 
 
 def test_release_products_must_be_beneath_scratch(tmp_path):

@@ -28,6 +28,12 @@ GETTING_STARTED = """Screen Quick Split — Apple Silicon technical preview
 
 This application is not notarized or signed with Apple Developer ID.
 
+BSL 1.1 permits personal, noncommercial production use and all non-production use,
+including business evaluation. Business or organizational production use requires
+a separate commercial license until this version transitions to MIT, four years
+after its first public distribution under BSL. See LICENSE.txt in this disk image;
+the app also includes it in Contents/Resources.
+
 1. Quit an existing copy normally. Drag Screen Quick Split.app to Applications.
 2. Eject this disk image and open the app from Applications.
 3. Follow Setup for display configuration and helper permissions. Configuration
@@ -55,6 +61,8 @@ def verify_application(bundle: Path, root: Path = ROOT) -> dict:
         arch = subprocess.check_output(["/usr/bin/lipo", "-archs", str(binary)], text=True).strip()
         if arch != "arm64":
             raise RuntimeError(f"Preview requires arm64 binaries; got {arch!r}: {binary}")
+    if (bundle / "Contents/Resources/LICENSE.txt").read_bytes() != (root / "LICENSE").read_bytes():
+        raise RuntimeError("Application license differs from repository license; rebuild the app")
     return info
 
 
@@ -77,7 +85,7 @@ def verify_image(image: Path, *, root: Path = ROOT, workspace: Path) -> None:
     if image_info.get("Format") != "UDZO":
         raise RuntimeError("Expected a compressed read-only UDZO image")
     with mounted(image, workspace / "mounted") as volume:
-        expected = {APP_BUNDLE_NAME, "Applications", "Getting Started.txt"}
+        expected = {APP_BUNDLE_NAME, "Applications", "Getting Started.txt", "LICENSE.txt"}
         visible = {p.name for p in volume.iterdir() if not p.name.startswith(".")}
         if visible != expected:
             raise RuntimeError(f"Unexpected image contents: {visible}")
@@ -86,6 +94,8 @@ def verify_image(image: Path, *, root: Path = ROOT, workspace: Path) -> None:
             raise RuntimeError("Invalid Applications shortcut")
         if (volume / "Getting Started.txt").read_text() != GETTING_STARTED:
             raise RuntimeError("Getting Started instructions differ from the packaged version")
+        if (volume / "LICENSE.txt").read_bytes() != (root / "LICENSE").read_bytes():
+            raise RuntimeError("DMG license differs from the repository license")
         verify_application(volume / APP_BUNDLE_NAME, root)
 
 
@@ -108,6 +118,7 @@ def package(source: Path, output: Path, *, root: Path = ROOT) -> Path:
         subprocess.run(["/usr/bin/ditto", str(source), str(staging / APP_BUNDLE_NAME)], check=True)
         (staging / "Applications").symlink_to("/Applications")
         (staging / "Getting Started.txt").write_text(GETTING_STARTED)
+        shutil.copy2(root / "LICENSE", staging / "LICENSE.txt")
         image = work / info["dmg"]
         subprocess.run(["/usr/bin/hdiutil", "create", "-volname", "Screen Quick Split",
                         "-srcfolder", str(staging), "-format", "UDZO", "-fs", "HFS+",

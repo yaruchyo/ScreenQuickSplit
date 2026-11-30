@@ -10,3 +10,10 @@ for compatibility, macOS launch approval, helper permissions, and setup.
 
 CI verifies tests and packaging; it does not establish physical display behavior
 or the downloaded app's Gatekeeper approval flow.
+
+## License
+
+BSL 1.1 permits personal, noncommercial production use and all non-production use,
+including business evaluation. Business or organizational production use requires
+a separate commercial license until this version transitions to MIT, four years
+after its first public distribution under BSL. See `LICENSE.txt` in the DMG and app.

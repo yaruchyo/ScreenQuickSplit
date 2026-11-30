@@ -5,6 +5,12 @@ Download the Apple Silicon DMG and `SHA256SUMS.txt` from
 Release files appear after a version tag is published; GitHub's automatically
 generated source archives are not installers.
 
+The [Business Source License 1.1](../LICENSE) permits personal, noncommercial
+production use and all non-production use, including business evaluation. Business
+or organizational production use requires a separate commercial license until the
+specific version transitions to MIT, four years after its first public distribution.
+The DMG includes `LICENSE.txt`; the installed app retains it in `Contents/Resources`.
+
 The preview includes the application, its native helper, and first-run display
 setup. **Python, Xcode, Homebrew, and a repository checkout are not required to
 run it.** The app is ad-hoc signed, not notarized or signed with Developer ID.

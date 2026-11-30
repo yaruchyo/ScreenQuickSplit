@@ -25,7 +25,7 @@ from tools.bundles import (  # noqa: E402
 from tools.signing import resolve_signing_identity  # noqa: E402
 
 
-def assemble(bundle: Path, binaries: Path, resources: Path) -> None:
+def assemble(bundle: Path, binaries: Path, resources: Path, license_file: Path) -> None:
     """Assemble the native app and its helper into a new staging location."""
     for app, executable, metadata in (
         (bundle, APP_NAME, "AppInfo.plist"),
@@ -39,6 +39,7 @@ def assemble(bundle: Path, binaries: Path, resources: Path) -> None:
     icons = bundle / "Contents/Resources"
     icons.mkdir()
     shutil.copy2(resources / "ScreenQuickSplit.icns", icons / "ScreenQuickSplit.icns")
+    shutil.copy2(license_file, icons / "LICENSE.txt")
 
 
 def release_binaries(output: str, scratch: Path) -> Path:
@@ -60,6 +61,9 @@ def build() -> Path:
         reject_symlink_ancestors(path)
         require_bundle_idle(path)
     resources = ROOT / "resources/macos"
+    license_file = ROOT / "LICENSE"
+    if not license_file.is_file():
+        raise RuntimeError(f"Missing distribution license: {license_file}")
     for name in ("AppInfo.plist", "HelperInfo.plist", "ScreenQuickSplit.icns"):
         if not (resources / name).is_file():
             raise RuntimeError(f"Missing bundle resource: {resources / name}")
@@ -90,7 +94,7 @@ def build() -> Path:
     bundle.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".screenquicksplit-build-", dir=bundle.parent) as temp:
         staged = Path(temp) / bundle.name
-        assemble(staged, binaries, resources)
+        assemble(staged, binaries, resources, license_file)
         signer.sign(helper_path(staged))  # Nested code first, then the containing application.
         signer.sign(staged)
         validate_bundle(staged)

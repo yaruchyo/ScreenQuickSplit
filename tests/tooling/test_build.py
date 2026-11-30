@@ -14,6 +14,7 @@ def project(tmp_path, monkeypatch):
     root = tmp_path / "project"
     resources = root / "resources/macos"
     shutil.copytree(build.ROOT / "resources/macos", resources)
+    shutil.copy2(build.ROOT / "LICENSE", root / "LICENSE")
     bundle = root / "dist" / bundles.APP_BUNDLE_NAME
     bundle.mkdir(parents=True)
     (bundle / "old-build").write_bytes(b"retain previous local build")

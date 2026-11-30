@@ -16,6 +16,8 @@ Adjust their proportions. Share one workspace. Return to full width with one tog
 
 **[Download technical previews](https://github.com/yaruchyo/ScreenQuickSplit/releases)** · [Installation guide](docs/installation.md)
 
+**[BSL 1.1 → MIT after four years](LICENSE).** Personal, noncommercial production use and all non-production use are permitted.
+
 </div>
 
 ## Overview
@@ -260,3 +262,24 @@ python3 -B tools/package_dmg.py
 See [releasing](docs/releasing.md) for version validation, GitHub Actions, and prerelease publication.
 
 See the [product contract](.agents/skills/screenquicksplit-context/references/product.md), [architecture guidance](.agents/skills/screenquicksplit-architecture/SKILL.md), and [open technical decisions](OpenQuestions.md) for implementation context.
+
+## License
+
+Copyright © 2026 [yaruchyo](https://github.com/yaruchyo).
+
+Screen Quick Split is available under the [Business Source License 1.1](LICENSE)
+(`BUSL-1.1`), with an Additional Use Grant for personal, noncommercial production use.
+
+- **Personal use:** individuals may use the app for their own noncommercial purposes.
+- **Non-production use:** permitted for everyone, including business testing and evaluation.
+- **Business or organizational production use:** including everyday use for an employer
+  or client, requires a separate commercial license from `yaruchyo` before the transition.
+- **After four years:** each specific version becomes available under the MIT License,
+  allowing commercial use. The period starts with that version's first public distribution
+  under BSL; later releases do not restart the clock for older versions.
+
+The standard BSL terms permit copying, modification, and redistribution subject to
+the license. This is source-available software before its MIT transition. The full
+license, including the future MIT text, is included in the application and DMG.
+For commercial licensing, contact `yaruchyo` through the
+[project repository](https://github.com/yaruchyo/ScreenQuickSplit).
