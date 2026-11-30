@@ -2,6 +2,9 @@
 @main enum AppTestRunner {
     @MainActor static func main() throws {
         let tests = SessionStoreTests()
+        try tests.testSetupNeedsExplicitIntentAndRuntimeRoleBeforeActivation()
+        try tests.testUnknownRoleAndActiveSessionBlockSetupMutations()
+        try tests.testSetupCancellationAndTimeoutRemainVisibleAndQuitWaits()
         try tests.testColdOnPreparesThenSplitsAndWarmOffUsesFull()
         try tests.testUnverifiedPrepareDoesNotContinueToSplit()
         try tests.testCleanRollbackFaultAllowsExplicitRetryAfterStatus()
@@ -29,7 +32,7 @@
         try tests.testSplitPreferencesArePerMonitorAndSaveErrorsVisible()
         try tests.testConfirmedResizeDoesNotHideSettingsSaveFailure()
         try tests.testLegacySplitMigratesToCanonicalDictionaryWithoutLosingPreferences()
-        print("ScreenQuickSplitApp: 27 hardware-free tests passed")
+        print("ScreenQuickSplitApp: 30 hardware-free tests passed")
     }
 }
 #endif

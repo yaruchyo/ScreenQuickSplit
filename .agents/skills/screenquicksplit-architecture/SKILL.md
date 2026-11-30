@@ -18,6 +18,7 @@ Find the owning boundary before changing behavior. Read its implementation and t
 | Menus and views | [ScreenQuickSplitApp](../../../Sources/ScreenQuickSplitApp/) |
 | Capture, topology, window placement | [SessionRenderer](../../../Sources/SessionRenderer/) |
 | Private macOS boundary | [OutputBridge](../../../Sources/OutputBridge/) |
+| Persistent display setup | [DisplayRoleSetup](../../../Sources/SessionRenderer/DisplayRoleSetup.swift), serialized by helper commands; typed status drives app Setup |
 | Packaging and installation | [tools](../../../tools/) |
 
 ## Design constraints
@@ -31,6 +32,10 @@ Find the owning boundary before changing behavior. Read its implementation and t
 - Failed or uncertain cleanup retains resource ownership. Preserve publication gating,
   sharing isolation and recovery behavior when changing capture or topology.
 - Bound pending work and retries. Profile before changing the IOSurface rendering path.
+- Setup mutations require explicit intent and an idle, resource-free helper. They
+  share the Python tool's receipt/lock; authorization embeds verified bytes, not a
+  mutable script. Installed configuration is not runtime eligibility. CryptoKit is
+  confined to the renderer's receipt-integrity checks.
 
 ## Configurable splits
 

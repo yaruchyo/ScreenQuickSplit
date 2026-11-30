@@ -92,6 +92,8 @@ final class ProtocolTests: XCTestCase {
             #"{"id":1,"command":"prepare","display_id":true}"#,
             #"{"id":1,"command":"prepare","display_id":0}"#,
             #"{"id":1,"command":"prepare"}"#,
+            #"{"id":1,"command":"configure-display"}"#,
+            #"{"id":1,"command":"configure-display","display_id":0}"#,
             #"{"id":1,"command":"unsupported"}"#,
             #"{"id":1,"command":"split","split":{"numerator":1,"denominator":0}}"#,
             #"{"id":1,"command":"split","split":{"numerator":-1,"denominator":100}}"#,
@@ -104,6 +106,8 @@ final class ProtocolTests: XCTestCase {
                                                               split: .seventyFourTwentySix).frame())
         XCTAssertEqual(resize.split?.presentationWidth(totalWidth: 3440), 2560)
         XCTAssertEqual(resize.split?.privateWidth(totalWidth: 3440), 880)
+        XCTAssertEqual(try SessionRequest.decode(SessionRequest(id: 5, command: .configureDisplay, displayID: 7).frame()).command, .configureDisplay)
+        XCTAssertEqual(try SessionRequest.decode(SessionRequest(id: 6, command: .restoreDisplay).frame()).command, .restoreDisplay)
         for width in [1920, 2560, 3440, 3441, 5120] {
             for ratio in [SplitConfiguration.default, .fiftyFifty, .ninetyTen, .custom(fraction: 0.6345)] {
                 XCTAssertEqual(ratio.presentationWidth(totalWidth: width) + ratio.privateWidth(totalWidth: width), width)

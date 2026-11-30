@@ -1,6 +1,7 @@
 import AppKit
 import ScreenCaptureKit
 import SessionCore
+import OutputBridge
 import struct ScreenQuickSplitProtocol.SplitConfiguration
 
 @MainActor
@@ -178,6 +179,9 @@ final class RetainedSessionBackend: SessionBackend {
         }.map { id -> [String: Any] in
             var json = displayJSON(id)
             json["name"] = displayName(id)
+            json["product"] = CGDisplayModelNumber(id)
+            let role = ScreenQuickSplitOutputDisplayRole(id) as? [String: Any] ?? [:]
+            json["output_eligible"] = role["eligible"] ?? NSNull()
             return json
         }
         if observe().attached, let physicalRecord,
@@ -271,6 +275,8 @@ final class RetainedSessionBackend: SessionBackend {
         targetModel = CGDisplayModelNumber(target)
         var record = displayJSON(target)
         record["name"] = displayName(target)
+        record["product"] = CGDisplayModelNumber(target)
+        record["output_eligible"] = (ScreenQuickSplitOutputDisplayRole(target) as? [String: Any])?["eligible"] ?? NSNull()
         physicalRecord = record
         requestedRefreshRate = .preferred(physicalHz: saved.entries.first { $0.id == target }?.mode?.refreshRate)
         attachmentSamples = 0; attachmentTotalSeconds = 0; attachmentMaximumSeconds = 0

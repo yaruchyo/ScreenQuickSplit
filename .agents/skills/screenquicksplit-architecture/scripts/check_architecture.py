@@ -31,7 +31,7 @@ TARGETS = {
     "ScreenQuickSplitHelper": (
         "Sources/SessionRenderer", "executable",
         {"SessionCore", "ScreenQuickSplitProtocol", "OutputBridge"},
-        {"Foundation", "AppKit", "ApplicationServices", "CoreGraphics", "CoreMedia",
+         {"Foundation", "AppKit", "ApplicationServices", "CoreGraphics", "CoreMedia", "CryptoKit",
          "CoreVideo", "ScreenCaptureKit", "QuartzCore", "IOSurface", "IOKit", "Darwin", "os"},
     ),
 }

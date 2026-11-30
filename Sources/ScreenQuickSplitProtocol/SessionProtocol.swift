@@ -5,8 +5,8 @@ public enum ProductIdentity {
     public static let bundleName = "Screen Quick Split.app"
     public static let presentationName = "Screen Quick Split Presentation"
     public static let privateName = "Screen Quick Split Private"
-    public static let version = "0.5.5"
-    public static let build = "11"
+    public static let version = "0.5.6"
+    public static let build = "12"
     public static let applicationID = "local.screenquicksplit.app"
     public static let helperName = "ScreenQuickSplitHelper"
     public static let helperDisplayName = "Screen Quick Split Helper"
@@ -16,9 +16,11 @@ public enum ProductIdentity {
 
 public enum SessionCommand: String, Codable, Sendable {
     case status, permissions, prepare, split, full, release, quit
+    case configureDisplay = "configure-display", restoreDisplay = "restore-display"
 
     public var timeout: TimeInterval {
         switch self {
+        case .configureDisplay, .restoreDisplay: return 180
         case .prepare, .permissions, .release, .quit: return 45
         default: return 15
         }
@@ -45,7 +47,8 @@ public struct SessionRequest: Codable, Equatable, Sendable {
     public static func decode(_ data: Data) throws -> Self {
         guard data.count <= 8192 else { throw ProtocolFailure.oversizedFrame }
         let value = try JSONDecoder().decode(Self.self, from: data)
-        guard value.id > 0, value.command != .prepare || (value.displayID ?? 0) > 0 else {
+        guard value.id > 0,
+              ![SessionCommand.prepare, .configureDisplay].contains(value.command) || (value.displayID ?? 0) > 0 else {
             throw ProtocolFailure.invalidEnvelope
         }
         return value
@@ -58,13 +61,35 @@ public struct Monitor: Codable, Equatable, Identifiable, Sendable {
     public let name: String?
     public let width: Int?
     public let height: Int?
-    public init(id: UInt32, serial: UInt32, name: String? = nil, width: Int? = nil, height: Int? = nil) {
+    public let vendor: UInt32?
+    public let product: UInt32?
+    public let outputEligible: Bool?
+    enum CodingKeys: String, CodingKey {
+        case id, serial, name, width, height, vendor, product
+        case outputEligible = "output_eligible"
+    }
+    public init(id: UInt32, serial: UInt32, name: String? = nil, width: Int? = nil, height: Int? = nil,
+                vendor: UInt32? = nil, product: UInt32? = nil, outputEligible: Bool? = nil) {
         self.id = id; self.serial = serial; self.name = name; self.width = width; self.height = height
+        self.vendor = vendor; self.product = product; self.outputEligible = outputEligible
     }
     public var label: String {
         let display = name ?? "Display"
         let dims = width.flatMap { w in height.map { h in " · \(w)×\(h)" } } ?? ""
         return "\(display)\(dims) · \(serial)"
+    }
+}
+
+public struct DisplaySetupStatus: Codable, Equatable, Sendable {
+    public let canRestore: Bool
+    public let phase: String
+    public let message: String
+    enum CodingKeys: String, CodingKey {
+        case phase, message
+        case canRestore = "can_restore"
+    }
+    public init(canRestore: Bool, phase: String, message: String) {
+        self.canRestore = canRestore; self.phase = phase; self.message = message
     }
 }
 
@@ -146,9 +171,10 @@ public struct SessionReply: Codable, Equatable, Sendable {
     public let provider: String?
     /// The helper's confirmed geometry ratio, never the UI's uncommitted draft.
     public let split: SplitConfiguration?
+    public let setup: DisplaySetupStatus?
 
     enum CodingKeys: String, CodingKey {
-        case id, ok, backend, phase, stage, busy, ready, mode, attachment, accessibility, monitors, message, fault, error, provider, split
+        case id, ok, backend, phase, stage, busy, ready, mode, attachment, accessibility, monitors, message, fault, error, provider, split, setup
         case protocolVersion = "protocol", attachmentAvailable = "attachment_available"
         case framesReady = "frames_ready", resourcesRetained = "resources_retained"
         case rendererRestartRequired = "renderer_restart_required", screenRecording = "screen_recording"

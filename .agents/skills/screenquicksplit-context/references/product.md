@@ -28,8 +28,11 @@ Private workspaces; Full uses the complete width.
 The verified setup remains a MacBook with its built-in display active and one
 unscaled Dell U3425WE at 3440×1440 over direct Thunderbolt. PIP/PBP and Screen
 Partition stay Off. Accessibility and Screen Recording grants are required, along
-with the display-role prerequisite managed by
-[`display_role.py`](../../../../tools/display_role.py).
+with the display-role prerequisite managed by the application's native Setup flow
+or [`display_role.py`](../../../../tools/display_role.py). Both share the same backup
+receipt and lock. Setup requires explicit action and administrator authorization;
+installed bytes do not confirm runtime eligibility. See the
+[installation guide](../../../../docs/installation.md) for non-notarized DMG setup.
 
 The backend is pinned to reviewed macOS build **26B131** and matching framework
 binaries. The dropdown lists other external displays and dimensions are derived

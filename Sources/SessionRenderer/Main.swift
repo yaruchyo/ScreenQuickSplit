@@ -27,6 +27,9 @@ final class SessionDelegate: NSObject, NSApplicationDelegate {
     var maintenanceRunning = false
     private var closingTransport = false
     private var healthInterval: TimeInterval?
+    private let displaySetup = DisplayRoleSetup()
+    private var setupBusy = false
+    private var setupStatus: DisplaySetupStatus?
 
     private func scheduleHealth() {
         let interval: TimeInterval = controller.phase == .idle ? 5 : 0.25
@@ -34,7 +37,7 @@ final class SessionDelegate: NSObject, NSApplicationDelegate {
         health?.invalidate(); healthInterval = interval
         health = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                guard let self, !self.maintenanceRunning else { return }
+                guard let self, !self.maintenanceRunning, !self.setupBusy else { return }
                 self.maintenanceRunning = true
                 defer { self.maintenanceRunning = false; self.scheduleHealth() }
                 let interval = RendererTrace.begin("Maintenance")
@@ -127,7 +130,7 @@ final class SessionDelegate: NSObject, NSApplicationDelegate {
         closingTransport = true
         backend.invalidatePublication()
         Task { @MainActor in
-            while controller.busy { try? await Task.sleep(nanoseconds: 25_000_000) }
+            while controller.busy || setupBusy { try? await Task.sleep(nanoseconds: 25_000_000) }
             while true {
                 do { try await controller.release(); NSApp.terminate(nil); break }
                 catch {
@@ -158,8 +161,26 @@ final class SessionDelegate: NSObject, NSApplicationDelegate {
         let command = request.command.rawValue
         var error: String?
         do {
+            guard !setupBusy || request.command == .status else { throw SplitError("Display setup is in progress.") }
             switch command {
             case "status": break
+            case "configure-display", "restore-display":
+                guard !controller.busy, !backend.observe().resources, !maintenanceRunning else {
+                    throw SplitError("Release the session before changing persistent display setup.")
+                }
+                if request.command == .configureDisplay {
+                    guard provider.available, let id = request.displayID,
+                          CGDisplayIsOnline(id) != 0, CGDisplayIsBuiltin(id) == 0,
+                          CGDisplayVendorNumber(id) == 0x10ac, CGDisplayModelNumber(id) == 0xa243,
+                          CGDisplaySerialNumber(id) != 0,
+                          onlineDisplays().filter({ CGDisplayVendorNumber($0) == 0x10ac &&
+                              CGDisplayModelNumber($0) == 0xa243 }).count == 1 else {
+                        throw SplitError("Setup requires the reviewed macOS build and exactly one connected Dell U3425WE with PBP off.")
+                    }
+                }
+                setupBusy = true
+                defer { setupBusy = false }
+                try await displaySetup.perform(restore: request.command == .restoreDisplay)
             case "permissions":
                 guard !controller.busy else { throw SplitError("Session is busy.") }
                 _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
@@ -179,10 +200,19 @@ final class SessionDelegate: NSObject, NSApplicationDelegate {
             default: throw SplitError("Unknown native-session command.")
             }
         } catch let failure { error = failure.localizedDescription }
+        // Setup receipts are independent of active-session health. Refresh them
+        // only on idle status or after setup attempts (including failures).
+        if !setupBusy, !controller.busy, !backend.observe().resources,
+           [.status, .configureDisplay, .restoreDisplay].contains(request.command) {
+            setupStatus = await displaySetup.inspect()
+        }
         // One synchronous snapshot scope for health, protocol and diagnostics.
         backend.beginObservationDecision()
         defer { backend.endObservationDecision() }
         var result = controller.status()
+        if setupBusy { result["busy"] = true }
+        if let setupStatus, let encoded = try? JSONEncoder().encode(setupStatus),
+           let object = try? JSONSerialization.jsonObject(with: encoded) { result["setup"] = object }
         result["id"] = request.id; result["ok"] = error == nil
         result["accessibility"] = AXIsProcessTrusted()
         result["screen_recording"] = CGPreflightScreenCaptureAccess()

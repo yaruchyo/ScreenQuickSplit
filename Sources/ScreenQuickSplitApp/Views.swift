@@ -43,6 +43,7 @@ struct MainView: View {
                 .frame(maxWidth: .infinity, minHeight: 38, alignment: .leading)
                 .accessibilityIdentifier("session-message")
             HStack {
+                Button("Setup…") { store.showingSetup = true }
                 Text(state.selectedMonitor?.name ?? "No display selected").foregroundStyle(.secondary)
                 Spacer()
                 Button(state.permissionsGranted || state.resourcesRetained ? "Refresh" : "Restart / recheck") { store.refresh() }
@@ -68,6 +69,11 @@ struct MainView: View {
         }
         .padding(28)
         .frame(minWidth: 620, idealWidth: 680, minHeight: 640)
+        .sheet(isPresented: Binding(get: { store.showingSetup }, set: { store.showingSetup = $0 })) { SetupView(store: store) }
+        .onChange(of: state.connected) { _, connected in
+            if connected && (!state.compatible || !state.permissionsGranted ||
+                state.selectedMonitor?.outputEligible != true) { store.showingSetup = true }
+        }
     }
 }
 
@@ -219,6 +225,7 @@ struct SettingsView: View {
     var body: some View {
         Form {
             Section("Display") {
+                Button("Setup and restore display configuration…") { store.showingSettingsSetup = true }
                 MonitorPicker(store: store)
                 Text("Your selected monitor is saved in \(ProductIdentity.name) settings.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -242,11 +249,75 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         .frame(width: 520, height: 440)
+        .sheet(isPresented: Binding(get: { store.showingSettingsSetup }, set: { store.showingSettingsSetup = $0 })) { SetupView(store: store) }
     }
     private func permission(_ name: String, granted: Bool) -> some View {
         LabeledContent(name) {
             Label(granted ? "Granted" : "Required", systemImage: granted ? "checkmark.circle.fill" : "circle")
                 .foregroundStyle(granted ? Color.green : Color.secondary)
+        }
+    }
+}
+
+struct SetupView: View {
+    let store: SessionStore
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let state = store.state
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Set up Screen Quick Split").font(.title2.bold())
+            Text("Apple Silicon technical preview · not notarized").font(.caption).foregroundStyle(.secondary)
+            Form {
+                Section("1. Compatibility") {
+                    Label(state.compatible ? "Reviewed output backend available" : "Output backend unavailable",
+                          systemImage: state.compatible ? "checkmark.circle.fill" : "exclamationmark.circle")
+                    Text("Requires macOS build 26B131 and a MacBook with its built-in screen active. The verified output is one unscaled Dell U3425WE at 3440 × 1440; keep PIP/PBP and Screen Partition off.")
+                        .font(.caption)
+                    MonitorPicker(store: store)
+                }
+                Section("2. One-time display configuration") {
+                    Label(state.selectedMonitor?.outputEligible == true ? "Runtime display role is ready" : "Runtime display role is not confirmed",
+                          systemImage: state.selectedMonitor?.outputEligible == true ? "checkmark.circle.fill" : "circle")
+                    Text("Configure Display installs a Dell-model override with administrator authorization and backs up any existing configuration. It persists after quitting. Reconnect the monitor afterward and choose Refresh.")
+                        .font(.caption)
+                    HStack {
+                        Button("Configure Display…") { store.configureDisplay() }.disabled(!state.canConfigureDisplay)
+                        Button("Refresh") { store.refresh() }.disabled(!state.canRecheck)
+                    }
+                    if let setup = state.setup {
+                        Text(setup.message).font(.caption).textSelection(.enabled)
+                    }
+                    Button("Restore Original Configuration…") { store.confirmingSetupRestore = true }
+                        .disabled(!state.canRestoreDisplay)
+                }
+                Section("3. Helper permissions") {
+                    Label("Accessibility", systemImage: state.accessibility ? "checkmark.circle.fill" : "circle")
+                    Label("Screen Recording", systemImage: state.screenRecording ? "checkmark.circle.fill" : "circle")
+                    Text("Grant access to Screen Quick Split Helper in System Settings → Privacy & Security. Ad-hoc-signed updates may require granting access again.")
+                        .font(.caption)
+                    HStack {
+                        Button("Grant permissions") { store.grantPermissions() }.disabled(!state.canGrantPermissions)
+                        Button("Restart / recheck") { store.refresh() }.disabled(!state.canRecheck)
+                    }
+                }
+            }
+            .formStyle(.grouped)
+            if state.busy { ProgressView("Waiting for the helper…") }
+            Text(state.message).font(.caption).foregroundStyle(state.error ? .red : .secondary).textSelection(.enabled)
+            HStack {
+                Text("Setup never enables Presentation mode automatically.").font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(24)
+        .frame(width: 570, height: 650)
+        .confirmationDialog("Restore the original Dell display configuration?", isPresented:
+            Binding(get: { store.confirmingSetupRestore }, set: { store.confirmingSetupRestore = $0 })) {
+            Button("Restore Original Configuration") { store.restoreDisplay() }
+        } message: {
+            Text("macOS will request administrator authorization. Reconnect the monitor afterward. The original backup is retained.")
         }
     }
 }

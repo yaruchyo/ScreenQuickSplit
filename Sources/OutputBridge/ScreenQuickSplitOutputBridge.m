@@ -146,6 +146,20 @@ static BOOL sourceExclusive(CGWindowID expected) {
     return valid && owned == 1 && expected != 0;
 }
 
+NSDictionary *ScreenQuickSplitOutputDisplayRole(CGDirectDisplayID display) {
+    if (!verified || !display) return @{};
+    @try {
+        id mgr = manager();
+        if ([mgr respondsToSelector:@selector(displays)]) {
+            for (id item in [mgr displays]) {
+                if ([item respondsToSelector:@selector(displayID)] && [item displayID] == display &&
+                    [item respondsToSelector:@selector(isTV)]) return @{@"eligible": @([item isTV])};
+            }
+        }
+    } @catch (NSException *error) { return @{}; }
+    return @{};
+}
+
 NSDictionary *ScreenQuickSplitOutputObserve(CGDirectDisplayID display, uint32_t serial, CGWindowID window) {
     if (!verified) return @{@"known": @NO};
     @try {

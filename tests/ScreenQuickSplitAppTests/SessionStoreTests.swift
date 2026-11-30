@@ -37,7 +37,10 @@ private final class FakeClient: SessionClient {
             "attachment": "unavailable", "attachment_available": true, "frames_ready": false,
             "resources_retained": false, "renderer_restart_required": false,
             "accessibility": true, "screen_recording": true,
-            "monitors": [["id": 7, "serial": 99, "width": 3440, "height": 1440]], "message": "Native session ready."]
+            "monitors": [["id": 7, "serial": 99, "width": 3440, "height": 1440,
+                          "vendor": 4268, "product": 41539, "output_eligible": true]],
+            "setup": ["can_restore": false, "phase": "not-configured", "message": "Setup available"],
+            "message": "Native session ready."]
         value.merge(updates) { _, next in next }
         let reply = try SessionReply.decode(JSONSerialization.data(withJSONObject: value))
         pending = nil; eventHandler?(.reply(command, reply))
@@ -83,6 +86,58 @@ final class SessionStoreTests: XCTestCase {
         let store = SessionStore(client: client, persistence: persistence, clock: clock)
         store.start(polling: false); try client.respond()
         return (store, client, persistence, clock)
+    }
+
+    @MainActor func testSetupNeedsExplicitIntentAndRuntimeRoleBeforeActivation() throws {
+        let (store, client, _, _) = try setup()
+        let monitor: [String: Any] = ["id": 7, "serial": 99, "vendor": 4268,
+                                      "product": 41539, "output_eligible": false]
+        store.poll(); try client.respond(["monitors": [monitor]])
+        XCTAssertTrue(store.state.canConfigureDisplay)
+        XCTAssertFalse(store.state.canToggle)
+        store.setPresentationEnabled(true)
+        XCTAssertFalse(client.commands.contains(.prepare))
+        store.configureDisplay()
+        XCTAssertEqual(client.commands.last, .configureDisplay)
+        XCTAssertFalse(store.state.canConfigureDisplay)
+        XCTAssertFalse(store.state.canToggle)
+        try client.respond(["monitors": [monitor], "setup": ["can_restore": true, "phase": "installed", "message": "Reconnect"]])
+        XCTAssertFalse(store.state.canToggle, "Installed bytes do not prove runtime eligibility")
+        XCTAssertTrue(store.state.canRestoreDisplay)
+        XCTAssertFalse(client.commands.contains(.prepare))
+        store.poll(); try client.respond()
+        XCTAssertTrue(store.state.canToggle)
+        XCTAssertFalse(client.commands.contains(.prepare), "Setup never auto-activates")
+    }
+
+    @MainActor func testUnknownRoleAndActiveSessionBlockSetupMutations() throws {
+        let (store, client, _, _) = try setup()
+        store.poll(); try client.respond(["monitors": [["id": 7, "serial": 99, "vendor": 4268, "product": 41539]]])
+        XCTAssertFalse(store.state.canToggle)
+        XCTAssertFalse(store.state.canConfigureDisplay)
+        store.poll(); try client.respond()
+        store.setPresentationEnabled(true); try client.respond(ready()); try client.respond(ready("split"))
+        XCTAssertFalse(store.state.canConfigureDisplay)
+        XCTAssertFalse(store.state.canRestoreDisplay)
+        let count = client.commands.count
+        store.configureDisplay(); store.restoreDisplay()
+        XCTAssertEqual(client.commands.count, count)
+    }
+
+    @MainActor func testSetupCancellationAndTimeoutRemainVisibleAndQuitWaits() throws {
+        let (store, client, _, _) = try setup()
+        let monitor: [String: Any] = ["id": 7, "serial": 99, "vendor": 4268, "product": 41539, "output_eligible": false]
+        store.poll(); try client.respond(["monitors": [monitor]])
+        store.configureDisplay()
+        try client.respond(["monitors": [monitor], "ok": false, "error": "Authorization cancelled"])
+        XCTAssertTrue(store.state.message.contains("cancelled"))
+        store.configureDisplay(); client.timeout()
+        XCTAssertTrue(store.state.busy)
+        store.requestQuit()
+        XCTAssertEqual(client.commands.last, .configureDisplay)
+        try client.respond(["monitors": [monitor]])
+        XCTAssertEqual(client.commands.last, .quit)
+        XCTAssertFalse(client.commands.contains(.prepare))
     }
 
     @MainActor func testColdOnPreparesThenSplitsAndWarmOffUsesFull() throws {
@@ -370,7 +425,7 @@ final class SessionStoreTests: XCTestCase {
         let (store, client, persistence, _) = try setup()
         store.selectMonitor(serial: 99)
         XCTAssertEqual(persistence.settings.monitorSerial, 99)
-        try client.respond(["monitors": [["id": 77, "serial": 99]]])
+        try client.respond(["monitors": [["id": 77, "serial": 99, "output_eligible": true]]])
         store.setPresentationEnabled(true)
         XCTAssertEqual(client.requests.last?.1, 77)
     }

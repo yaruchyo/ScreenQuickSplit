@@ -15,7 +15,7 @@ description: "Navigate ScreenQuickSplit display binding, capture, Accessibility,
 | Mail hangs, ColorSync churn and obsolete profiles | [Mail / ColorSync](../screenquicksplit-mail-colorsync/SKILL.md) |
 | Names, IDs and bundle validation | [ProductIdentity](../../../Sources/ScreenQuickSplitProtocol/SessionProtocol.swift), [plists](../../../resources/macos/), [bundles.py](../../../tools/bundles.py) |
 | Settings, locks and signing | [Persistence.swift](../../../Sources/ScreenQuickSplitApp/Persistence.swift), [signing.py](../../../tools/signing.py) |
-| Persistent display-role setup/receipt | [display_role.py](../../../tools/display_role.py) |
+| Persistent display-role setup/receipt | [native setup](../../../Sources/SessionRenderer/DisplayRoleSetup.swift), [display_role.py](../../../tools/display_role.py) |
 | Diagnostic CLI modes | [helper Main.swift](../../../Sources/SessionRenderer/Main.swift) |
 
 ## Non-obvious constraints
@@ -32,6 +32,13 @@ description: "Navigate ScreenQuickSplit display binding, capture, Accessibility,
   Preserve cleanup obligations, state/lock files and durable setup receipts.
 - Stable signing supports permission continuity. Use the configured key; observe
   effective permissions and System Settings rather than inferring grants from metadata.
+- Native first-run setup and Python maintenance share the durable receipt and lock.
+  Retain the first original bytes/metadata through retries and restore/reinstall.
+  Configuration changes need an idle helper and explicit authorization. Inspect
+  receipts on idle status/setup results; active sessions reuse that status. Create
+  new system directories with traversal permissions while keeping temp files private.
+  A downloaded ad-hoc preview may require app/helper launch approval
+  and renewed TCC grants. Validate that flow separately from local package checks.
 
 ## Mode inventory and resizing
 

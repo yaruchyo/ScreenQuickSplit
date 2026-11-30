@@ -43,6 +43,10 @@ struct SessionViewState: Equatable, Codable {
     let canRelease: Bool
     let canRecheck: Bool
     let canGrantPermissions: Bool
+    let setup: DisplaySetupStatus?
+    let compatible: Bool
+    let canConfigureDisplay: Bool
+    let canRestoreDisplay: Bool
 
     var presentationEnabled: Bool { ready && mode == .split }
     var permissionsGranted: Bool { accessibility && screenRecording }
@@ -52,9 +56,11 @@ struct SessionViewState: Equatable, Codable {
         if unresolved { return "Waiting for renderer…" }
         if busy { return "Updating session…" }
         if !connected { return "Renderer not connected" }
+        if !compatible { return "Output backend unavailable" }
         if selectedMonitor == nil { return "Monitor disconnected" }
         if phase == "recovery-required" || phase == "releasing" { return "Session needs recovery" }
         if !permissionsGranted { return "Permissions required" }
+        if !resourcesRetained && selectedMonitor?.outputEligible != true { return "Display setup required" }
         if presentationEnabled { return "Split active" }
         if ready && mode == .full { return "Full width · ready to split" }
         if canToggle { return "Ready to split" }
@@ -122,6 +128,9 @@ final class SessionStore {
     private(set) var currentSplit: SplitConfiguration = .default
     private(set) var appliedSplit: SplitConfiguration?
     private(set) var editingSplit = false
+    var showingSetup = false
+    var showingSettingsSetup = false
+    var confirmingSetupRestore = false
     // Correlates the in-flight request; the UI must not treat it as applied state.
     @ObservationIgnored private var requestedSplit: SplitConfiguration?
 
@@ -184,6 +193,7 @@ final class SessionStore {
 
     private enum Intent {
         case enable(Monitor), mode(SessionCommand, Monitor), release, quit, permissions
+        case configure(Monitor), restoreDisplay
     }
 
     init(client: SessionClient, persistence: SettingsPersistence,
@@ -198,7 +208,8 @@ final class SessionStore {
             resourcesRetained: false, rendererRestartRequired: false, restarting: false,
             accessibility: false, screenRecording: false, monitors: [], selectedMonitor: nil,
             message: "Starting native renderer…", error: false, unresolved: false,
-            requestToReplyMS: nil, canToggle: false, canRelease: false, canRecheck: true, canGrantPermissions: false)
+            requestToReplyMS: nil, canToggle: false, canRelease: false, canRecheck: true, canGrantPermissions: false,
+            setup: nil, compatible: false, canConfigureDisplay: false, canRestoreDisplay: false)
         client.eventHandler = { [weak self] in self?.receive($0) }
         publish()
     }
@@ -287,6 +298,18 @@ final class SessionStore {
         enqueue(.release)
     }
 
+    func configureDisplay() {
+        guard state.canConfigureDisplay, let selected else { return }
+        cancelActivation()
+        enqueue(.configure(selected))
+    }
+
+    func restoreDisplay() {
+        guard state.canRestoreDisplay else { return }
+        cancelActivation()
+        enqueue(.restoreDisplay)
+    }
+
     func requestQuit() {
         guard !quitting else { return }
         cancelActivation()
@@ -330,6 +353,13 @@ final class SessionStore {
         case .permissions:
             guard reply?.resourcesRetained == false else { return }
             send(.permissions)
+        case .configure(let monitor):
+            guard selected == monitor, reply?.resourcesRetained == false, reply?.attachmentAvailable == true,
+                  monitor.vendor == 0x10ac, monitor.product == 0xa243, monitor.serial != 0 else { return }
+            send(.configureDisplay, displayID: monitor.id)
+        case .restoreDisplay:
+            guard reply?.resourcesRetained == false, reply?.setup?.canRestore == true else { return }
+            send(.restoreDisplay)
         }
     }
 
@@ -338,6 +368,7 @@ final class SessionStore {
         // A previous failed command remains visible as fault text after successful
         // rollback. A fresh idle status can authorize an explicit user retry.
         return connected && reply.ok && reply.permissionsGranted && reply.attachmentAvailable && reply.phase == "idle"
+            && selected?.outputEligible == true
             && !reply.resourcesRetained && !reply.busy && !reply.rendererRestartRequired && !restarting && !quitting
     }
 
@@ -515,6 +546,9 @@ final class SessionStore {
                            reply?.screenRecording == true ? nil : "Screen Recording"].compactMap { $0 }.joined(separator: " and ")
             message = "\(ProductIdentity.helperDisplayName) needs \(missing) access. Grant permissions, then choose Restart / recheck."
         } else if selected == nil { message = "Connect the selected monitor to continue." }
+        else if !retained && selected?.outputEligible != true {
+            message = reply?.setup?.message ?? "Check the display setup before enabling Presentation mode."
+        }
         else if !retained { message = "Turn on Presentation mode to prepare automatically and split the display." }
         else { message = reply?.message ?? "Session not verified." }
         let next = SessionViewState(sessionGeneration: sessionGeneration,
@@ -528,7 +562,12 @@ final class SessionStore {
             message: message, error: commandError != nil || transportError != nil, unresolved: transportUnresolved,
             requestToReplyMS: requestToReplyMS, canToggle: canToggle,
             canRelease: connected && !busy && retained, canRecheck: !busy,
-            canGrantPermissions: connected && !busy && !retained && !permissions)
+            canGrantPermissions: connected && !busy && !retained && !permissions,
+            setup: reply?.setup, compatible: connected && reply?.attachmentAvailable == true,
+            canConfigureDisplay: connected && !busy && !retained && reply?.attachmentAvailable == true &&
+                selected?.vendor == 0x10ac && selected?.product == 0xa243 && (selected?.serial ?? 0) != 0 &&
+                selected?.outputEligible == false && reply?.setup?.phase != "error",
+            canRestoreDisplay: connected && !busy && !retained && reply?.setup?.canRestore == true)
         guard next != state else { return }
         state = next
         diagnostics?.record(next)
