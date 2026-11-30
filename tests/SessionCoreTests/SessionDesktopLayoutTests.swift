@@ -86,14 +86,27 @@ final class SessionDesktopLayoutTests: XCTestCase {
         var memory = SessionLayoutMemory(); memory.record(vertical)
         XCTAssertEqual(memory.target(.split), vertical)
         let panel = CGRect(x: 0, y: 0, width: 3440, height: 1440)
-        let normal = SessionDesktopLayout.compositionRects(in: panel, split: true, privateFirst: false)
-        let reversed = SessionDesktopLayout.compositionRects(in: panel, split: true, privateFirst: true)
+        let resolved = Geometry.Resolved(totalWidth: 3440, totalHeight: 1440, presentationWidth: 2560)
+        let normal = SessionDesktopLayout.compositionRects(in: panel, split: true, privateFirst: false, resolved: resolved)
+        let reversed = SessionDesktopLayout.compositionRects(in: panel, split: true, privateFirst: true, resolved: resolved)
         XCTAssertEqual(normal, [initial.presentation, initial.privateDesktop])
         XCTAssertEqual(reversed[0], CGRect(x: 880, y: 0, width: 2560, height: 1440))
         XCTAssertEqual(reversed[1], CGRect(x: 0, y: 0, width: 880, height: 1440))
         XCTAssertTrue(reversed[0].intersection(reversed[1]).isEmpty)
         XCTAssertEqual(reversed[0].union(reversed[1]), panel)
         XCTAssertEqual(SessionDesktopLayout.compositionRects(in: panel, split: false, privateFirst: true), [panel])
+    }
+
+    func testMissingCompositionGeometryUsesEqualFiniteRegions() {
+        for size in [CGSize.zero, CGSize(width: 3441, height: 1440)] {
+            let bounds = CGRect(origin: CGPoint(x: 10, y: 20), size: size)
+            let regions = SessionDesktopLayout.compositionRects(in: bounds, split: true, privateFirst: false)
+            XCTAssertEqual(regions[0].width, size.width / 2)
+            XCTAssertEqual(regions[1].width, size.width / 2)
+            XCTAssertEqual(regions[0].maxX, regions[1].minX)
+            XCTAssertEqual(regions[1].maxX, bounds.maxX)
+            XCTAssertTrue(regions.allSatisfy { $0.minX.isFinite && $0.width.isFinite })
+        }
     }
 
     func testCarrierCornersAndDisconnectedLayoutRefusal() throws {

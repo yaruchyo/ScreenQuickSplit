@@ -43,7 +43,7 @@ public struct SessionDesktopLayout: Equatable {
     public static func compositionRects(in bounds: CGRect, split: Bool, privateFirst: Bool,
                                          resolved: Geometry.Resolved? = nil) -> [CGRect] {
         guard split else { return [bounds] }
-        let fraction = resolved?.presentationFraction ?? (bounds.width * 2560 / 3440 / bounds.width)
+        let fraction = resolved?.presentationFraction ?? 0.5
         let primaryWidth = bounds.width * fraction
         let sideWidth = bounds.width - primaryWidth
         return [

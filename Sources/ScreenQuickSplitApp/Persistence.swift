@@ -6,27 +6,47 @@ struct AppSettings: Codable, Equatable {
     let serviceTag: String?
     let schema: Int
     let monitorSerial: UInt32?
-    let splitNumerator: Int?
-    let splitDenominator: Int?
-    let splits: [String: SplitConfiguration]?
+    let splits: [String: SplitConfiguration]
     enum CodingKeys: String, CodingKey {
         case schema; case serviceTag = "service_tag"; case monitorSerial = "monitor_serial"
         case splitNumerator = "split_numerator"; case splitDenominator = "split_denominator"
         case splits
     }
     init(serviceTag: String? = nil, schema: Int = 1, monitorSerial: UInt32? = nil,
-         split: SplitConfiguration? = nil, splits: [String: SplitConfiguration]? = nil) {
+         split: SplitConfiguration? = nil, splits: [String: SplitConfiguration] = [:]) {
         self.serviceTag = serviceTag; self.schema = schema; self.monitorSerial = monitorSerial
-        self.splitNumerator = split?.numerator; self.splitDenominator = split?.denominator
-        self.splits = splits
+        var preferences = splits
+        if let monitorSerial, let split { preferences[String(monitorSerial)] = split }
+        self.splits = preferences
     }
-    var split: SplitConfiguration? {
-        guard let n = splitNumerator, let d = splitDenominator, n > 0, d <= 1_000_000, n < d else { return nil }
-        return SplitConfiguration(numerator: n, denominator: d)
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        schema = try values.decode(Int.self, forKey: .schema)
+        serviceTag = try values.decodeIfPresent(String.self, forKey: .serviceTag)
+        monitorSerial = try values.decodeIfPresent(UInt32.self, forKey: .monitorSerial)
+        var preferences = try values.decodeIfPresent([String: SplitConfiguration].self, forKey: .splits) ?? [:]
+        // Migrate the old single-monitor preference on read. An explicit per-monitor
+        // entry wins; subsequent saves write only the canonical dictionary.
+        if let serial = monitorSerial, preferences[String(serial)] == nil,
+           let n = try values.decodeIfPresent(Int.self, forKey: .splitNumerator),
+           let d = try values.decodeIfPresent(Int.self, forKey: .splitDenominator),
+           n > 0, n < d, d <= 1_000_000 {
+            preferences[String(serial)] = SplitConfiguration(numerator: n, denominator: d)
+        }
+        splits = preferences
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(schema, forKey: .schema)
+        try values.encodeIfPresent(serviceTag, forKey: .serviceTag)
+        try values.encodeIfPresent(monitorSerial, forKey: .monitorSerial)
+        try values.encode(splits, forKey: .splits)
     }
 
     func split(for serial: UInt32) -> SplitConfiguration {
-        splits?[String(serial)] ?? (serial == monitorSerial ? split : nil) ?? .default
+        splits[String(serial)] ?? .default
     }
 }
 

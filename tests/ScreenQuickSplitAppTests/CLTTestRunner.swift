@@ -27,7 +27,9 @@
         try tests.testWrongConfirmedSplitIsNotSavedAsSuccess()
         try tests.testFullModeSavesNextSplitWithoutChangingDisplays()
         try tests.testSplitPreferencesArePerMonitorAndSaveErrorsVisible()
-        print("ScreenQuickSplitApp: 25 hardware-free tests passed")
+        try tests.testConfirmedResizeDoesNotHideSettingsSaveFailure()
+        try tests.testLegacySplitMigratesToCanonicalDictionaryWithoutLosingPreferences()
+        print("ScreenQuickSplitApp: 27 hardware-free tests passed")
     }
 }
 #endif

@@ -118,9 +118,11 @@ final class SessionStore {
     @ObservationIgnored private var timingTarget: SessionCommand?
     @ObservationIgnored private var requestToReplyMS: Double?
     @ObservationIgnored private var permissionRestartArmed = false
+    // Draft and observed result drive the preview, independently of status polling.
     private(set) var currentSplit: SplitConfiguration = .default
     private(set) var appliedSplit: SplitConfiguration?
     private(set) var editingSplit = false
+    // Correlates the in-flight request; the UI must not treat it as applied state.
     @ObservationIgnored private var requestedSplit: SplitConfiguration?
 
     var canEditSplit: Bool {
@@ -161,7 +163,8 @@ final class SessionStore {
             timingStart = clock.now; timingTarget = .split
             enqueue(.mode(.split, selected))
         } else {
-            saveSplitPreference()
+            do { try saveSplitPreference() }
+            catch { commandError = "Cannot save the split: \(error.localizedDescription)"; publish() }
         }
     }
 
@@ -170,17 +173,13 @@ final class SessionStore {
         if let selected { currentSplit = appliedSplit ?? settings.split(for: selected.serial) }
     }
 
-    private func saveSplitPreference() {
-        do {
-            guard let selected else { return }
-            var splits = settings.splits ?? [:]
-            splits[String(selected.serial)] = currentSplit
-            let replacement = AppSettings(serviceTag: settings.serviceTag,
-                                          monitorSerial: selected.serial,
-                                          split: currentSplit, splits: splits)
-            try persistence.save(replacement)
-            settings = replacement
-        } catch { commandError = "Cannot save the split: \(error.localizedDescription)"; publish() }
+    private func saveSplitPreference() throws {
+        guard let selected else { return }
+        let replacement = AppSettings(serviceTag: settings.serviceTag,
+                                      monitorSerial: selected.serial,
+                                      split: currentSplit, splits: settings.splits)
+        try persistence.save(replacement)
+        settings = replacement
     }
 
     private enum Intent {
@@ -192,7 +191,7 @@ final class SessionStore {
         self.client = client; self.persistence = persistence; self.clock = clock; self.diagnostics = diagnostics
         do {
             settings = try persistence.load()
-            if let saved = settings.split { currentSplit = saved }
+            if let serial = settings.monitorSerial { currentSplit = settings.split(for: serial) }
         } catch { settings = AppSettings(); commandError = "Cannot read monitor settings: \(error.localizedDescription)" }
         state = SessionViewState(sessionGeneration: 0, connected: false, phase: "idle", stage: "idle", mode: .unknown,
             busy: false, preparingSplit: false, ready: false, attachment: "unavailable",
@@ -264,7 +263,7 @@ final class SessionStore {
         guard let next else { return }
         cancelActivation()
         do {
-            var splits = settings.splits ?? [:]
+            var splits = settings.splits
             if let previous = selected { splits[String(previous.serial)] = currentSplit }
             let split = settings.split(for: next.serial)
             let replacement = AppSettings(serviceTag: settings.serviceTag, monitorSerial: next.serial,
@@ -375,9 +374,24 @@ final class SessionStore {
         publish()
     }
 
+    /// Returns one confirmation/persistence failure for the normal reply error path.
+    private func confirmSplit(_ next: SessionReply) -> String? {
+        guard let requestedSplit else { return nil }
+        defer { self.requestedSplit = nil }
+        guard next.ok, next.failure == nil, next.verifiedReady, next.mode == .split,
+              let actual = next.split, let width = selected?.width,
+              actual.matches(requestedSplit, totalWidth: width) else {
+            if let actual = next.split { currentSplit = actual }
+            return next.failure ?? "The renderer did not confirm the requested partition sizes."
+        }
+        currentSplit = requestedSplit
+        do { try saveSplitPreference() }
+        catch { return "Cannot save the split: \(error.localizedDescription)" }
+        return nil
+    }
+
     private func handle(_ command: SessionCommand, _ next: SessionReply) {
         let previous = reply
-        var splitConfirmationError: String?
         reply = next; connected = true; operation = nil
         if next.permissionsGranted || next.resourcesRetained { permissionRestartArmed = false }
         transportUnresolved = false; transportError = nil; transientMessage = nil
@@ -386,24 +400,10 @@ final class SessionStore {
         if selected == nil, serial == nil, next.monitors.count == 1 { selected = next.monitors[0] }
         if previous == nil, let selected { currentSplit = settings.split(for: selected.serial) }
         appliedSplit = next.verifiedReady ? next.split : nil
-        if command == .split, let requestedSplit {
-            if next.ok, next.failure == nil, next.verifiedReady, next.mode == .split,
-               let actual = next.split, let width = selected?.width,
-               actual.matches(requestedSplit, totalWidth: width) {
-                currentSplit = requestedSplit
-                saveSplitPreference()
-            } else {
-                if let actual = next.split { currentSplit = actual }
-                if next.failure == nil {
-                    splitConfirmationError = "The renderer did not confirm the requested partition sizes."
-                }
-            }
-            self.requestedSplit = nil
-        }
+        let splitError = command == .split ? confirmSplit(next) : nil
         if command == .status && !next.rendererRestartRequired { restarting = false }
-        if let failure = next.failure { commandError = failure }
+        if let failure = next.failure ?? splitError { commandError = failure }
         else if command != .status && !(command == .quit && restarting) { commandError = nil }
-        if let splitConfirmationError { commandError = splitConfirmationError }
 
         // Captured monitor identity includes display ID and serial. Replugging the
         // same serial with a fresh endpoint still cancels its old enable intent.

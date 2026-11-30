@@ -83,7 +83,7 @@ struct PhysicalConfiguration {
             }
         }
         let result = CGCompleteDisplayConfiguration(config, .forSession)
-        completed = true
+        completed = true // Completion consumes the transaction even on failure.
         try check(result)
     }
 
@@ -157,6 +157,8 @@ final class VirtualDesktop {
         descriptor.maxPixelsHigh = UInt32(totalHeight)
         descriptor.sizeInMillimeters = CGSize(width: Double(totalWidth) * 0.2325, height: Double(totalHeight) * 0.2325)
         descriptor.vendorID = virtualVendor
+        // Persistent per-role identities prevent ColorSync profile accumulation.
+        // Session generations, not new product/serial values, track ownership.
         descriptor.productID = 0x5351 + UInt32(index)
         descriptor.serialNum = UInt32(index + 1)
         guard let created = CGVirtualDisplay(descriptor: descriptor) else {
@@ -170,7 +172,10 @@ final class VirtualDesktop {
                     retaining previous: Geometry.Resolved? = nil) throws {
         let totalWidth = resolved.totalWidth
         let totalHeight = resolved.totalHeight
-        // Stable role-specific order; never accumulate every previous drag position.
+        // A bounded preset inventory lets inspection reject known-unusable choices
+        // before stopping healthy feeds. Removing it makes the first 90/10 attempt
+        // a mutating probe, which can force release of the working session.
+        // Keep only presets, full, current and requested widths; no drag history.
         let presetWidths = [SplitConfiguration.fiftyFifty, .seventyFourTwentySix, .ninetyTen].map {
             index == 0 ? $0.presentationWidth(totalWidth: totalWidth) : $0.privateWidth(totalWidth: totalWidth)
         }

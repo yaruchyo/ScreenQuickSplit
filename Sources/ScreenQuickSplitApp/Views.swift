@@ -97,36 +97,9 @@ private struct LayoutPreview: View {
                               color: Color.secondary.opacity(0.08), compact: width - divider < 110)
                             .frame(width: width - divider)
                     }
-                    ZStack {
-                        Rectangle().fill(Color.primary.opacity(0.3)).frame(width: 1)
-                        RoundedRectangle(cornerRadius: 5)
-                            .fill(Color(nsColor: .controlBackgroundColor))
-                            .frame(width: 14, height: 38)
-                            .overlay(Image(systemName: "line.3.horizontal")
-                                .font(.system(size: 9, weight: .semibold)).rotationEffect(.degrees(90)))
-                            .shadow(color: .black.opacity(0.16), radius: 3, y: 1)
-                    }
-                    .frame(width: 28, height: geometry.size.height)
-                    .contentShape(Rectangle())
-                    .offset(x: divider - 14)
-                    .onHover { over in
-                        if over && store.canEditSplit { NSCursor.resizeLeftRight.set() }
-                        else { NSCursor.arrow.set() }
-                    }
-                    .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .named("partition-preview"))
-                        .onChanged { value in store.setSplitFraction(value.location.x / max(1, width)) }
-                        .onEnded { _ in store.commitSplit() })
-                    .allowsHitTesting(store.canEditSplit)
-                    .accessibilityElement()
-                    .accessibilityLabel("Workspace divider")
-                    .accessibilityValue(store.currentSplit.percentLabel)
-                    .accessibilityHint("Adjusts Presentation and Private workspace widths")
-                    .accessibilityAdjustableAction { direction in
-                        let step = direction == .increment ? 0.01 : -0.01
-                        store.setSplitFraction(store.splitFraction + step)
-                        store.commitSplit()
-                    }
-                    .accessibilityIdentifier("workspace-divider")
+                    DividerHandle(store: store, previewWidth: width)
+                        .frame(height: geometry.size.height)
+                        .offset(x: divider - DividerHandle.hitWidth / 2)
                 }
                 .coordinateSpace(name: "partition-preview")
                 .clipShape(RoundedRectangle(cornerRadius: 10))
@@ -147,6 +120,48 @@ private struct LayoutPreview: View {
         .padding(.horizontal, 10)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(color)
+    }
+}
+
+private struct DividerHandle: View {
+    static let hitWidth: CGFloat = 28
+    let store: SessionStore
+    let previewWidth: CGFloat
+
+    var body: some View {
+        handle
+            .frame(width: Self.hitWidth)
+            .contentShape(Rectangle())
+            .onHover { over in
+                if over && store.canEditSplit { NSCursor.resizeLeftRight.set() }
+                else { NSCursor.arrow.set() }
+            }
+            .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .named("partition-preview"))
+                .onChanged { value in store.setSplitFraction(value.location.x / max(1, previewWidth)) }
+                .onEnded { _ in store.commitSplit() })
+            .allowsHitTesting(store.canEditSplit)
+            .accessibilityElement()
+            .accessibilityLabel("Workspace divider")
+            .accessibilityValue(store.currentSplit.percentLabel)
+            .accessibilityHint("Adjusts Presentation and Private workspace widths")
+            .accessibilityAdjustableAction { direction in
+                let step = direction == .increment ? 0.01 : -0.01
+                store.setSplitFraction(store.splitFraction + step)
+                store.commitSplit()
+            }
+            .accessibilityIdentifier("workspace-divider")
+    }
+
+    private var handle: some View {
+        ZStack {
+            Rectangle().fill(Color.primary.opacity(0.3)).frame(width: 1)
+            RoundedRectangle(cornerRadius: 5)
+                .fill(Color(nsColor: .controlBackgroundColor))
+                .frame(width: 14, height: 38)
+                .overlay(Image(systemName: "line.3.horizontal")
+                    .font(.system(size: 9, weight: .semibold)).rotationEffect(.degrees(90)))
+                .shadow(color: .black.opacity(0.16), radius: 3, y: 1)
+        }
     }
 }
 

@@ -1,9 +1,7 @@
 import AppKit
 import ScreenCaptureKit
 import SessionCore
-import ScreenQuickSplitProtocol
-
-typealias WorkspaceMode = SessionCore.WorkspaceMode
+import struct ScreenQuickSplitProtocol.SplitConfiguration
 
 @MainActor
 final class RetainedSessionBackend: SessionBackend {
@@ -97,6 +95,7 @@ final class RetainedSessionBackend: SessionBackend {
     func beginPublication() { publication.open() }
     func invalidatePublication() {
         publication.invalidate()
+        // Hide synchronously before any suspension can admit another callback.
         composite?.layer?.isHidden = true
         CATransaction.flush()
         for feed in feeds + pendingFeeds + retiringFeeds { feed.invalidate() }
@@ -127,6 +126,8 @@ final class RetainedSessionBackend: SessionBackend {
 
     func displayRemoved(_ id: CGDirectDisplayID) {
         guard id == target, original != nil else { return }
+        // Only a qualified removal event revokes this destination generation;
+        // output-only displays also disappear from ordinary desktop enumeration.
         destinationWasRemoved = true
         attachment.invalidateDestination(id)
         externalOutputChanged = true
@@ -558,6 +559,7 @@ final class RetainedSessionBackend: SessionBackend {
             throw error
         }
         let old = feeds
+        // Gate the layer swap and unhide in one non-suspending MainActor operation.
         try publication.require(lease)
         CATransaction.begin(); CATransaction.setDisableActions(true)
         composite.feeds = next
@@ -577,10 +579,12 @@ final class RetainedSessionBackend: SessionBackend {
         retiringFeeds += old
         try await retireFeeds()
         try publication.require(lease)
+        // Layer submission is observable; it does not prove physical scanout.
     }
 
     private func retireFeeds() async throws {
         var firstFailure: Error?
+        // Failed stops remain owned and are retried by release/maintenance.
         for feed in retiringFeeds {
             do { try await feed.stop() }
             catch { firstFailure = firstFailure ?? error }
@@ -598,7 +602,10 @@ final class RetainedSessionBackend: SessionBackend {
               CGDisplayIsOnline(laptop) != 0 else { throw SplitError("Cannot safely release without the saved physical layout.") }
         retiringFeeds += feeds + pendingFeeds
         feeds = []; pendingFeeds = []; publishedMode = nil
+        // Never destroy a source while its stream's stop is uncertain.
         try await retireFeeds()
+        // Recheck ownership even for explicit Quit before the next health tick.
+        // Do not misclassify our own partially completed inverse as native takeover.
         if outputAcquired, attachment.cleanupPending, attachment.cleanupContext == .notStarted, let carrier,
            !attachment.isBound(window: carrier, to: target) {
             let detail = attachmentSnapshot().detail
@@ -619,8 +626,12 @@ final class RetainedSessionBackend: SessionBackend {
                 }
             }
         } catch {
+            // Retain the blank carrier and lease for retry, but still evacuate local
+            // sources when the physical sink is gone or its inverse is uncertain.
             attachmentFailure = error
         }
+        // Observe after the inverse and recheck immediately before restoration.
+        // Teardown may shift the global origin; other native changes revoke restore.
         if attachmentFailure == nil, !attachment.cleanupPending, releasePhysicalBaseline == nil {
             releasePhysicalBaseline = PhysicalConfiguration()
         }
@@ -630,6 +641,7 @@ final class RetainedSessionBackend: SessionBackend {
         if !desktops.isEmpty {
             try await memory.evacuate(desktops: desktops, dell: useTarget ? target : laptop, laptop: laptop)
         }
+        // Preserve accepted display-local window coordinates through restoration.
         let physical = useTarget ? [target, laptop] : [laptop]
         let inspection = try await WindowAccess.inspect(in: physical.map { CGDisplayBounds($0) }, requiredRegions: [])
         memory.noteSkipped(inspection.skippedApplications)
@@ -639,6 +651,8 @@ final class RetainedSessionBackend: SessionBackend {
             let bounds = CGDisplayBounds(id)
             return (window, id, window.frame.offsetBy(dx: -bounds.minX, dy: -bounds.minY))
         }
+        // Destroy without unmirroring the follower: unmirroring can reactivate its
+        // desktop and replay a saved global arrangement during teardown.
         retiringDisplayIDs.formUnion(desktops.map { $0.id })
         desktops = []
         try await wait { self.retiringDisplayIDs.isDisjoint(with: Set(onlineDisplays())) }
@@ -656,10 +670,12 @@ final class RetainedSessionBackend: SessionBackend {
             releasePhysicalBaseline = PhysicalConfiguration()
             do {
                 try await wait {
+                    // A disconnected/replaced endpoint cannot receive more setters.
                     guard !self.destinationWasRemoved else { return true }
                     return original.preserved()
                 }
             } catch {
+                // An uncertain restore must never replay old settings on retry.
                 preservePhysicalOnRelease = true
                 throw error
             }
@@ -671,6 +687,7 @@ final class RetainedSessionBackend: SessionBackend {
         }, required: false)
         Diagnostics.record("local-session-resources-released", diagnostic())
         if let attachmentFailure {
+            // A removal callback may have arrived during the inverse's awaits.
             if destinationWasRemoved, let carrier {
                 try attachment.destinationRemoved(window: carrier, from: target)
             } else { throw attachmentFailure }

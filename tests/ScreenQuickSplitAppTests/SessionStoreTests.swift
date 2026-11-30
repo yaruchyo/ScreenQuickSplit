@@ -192,6 +192,43 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertTrue(store.state.message.contains("storage unavailable"))
     }
 
+    @MainActor func testConfirmedResizeDoesNotHideSettingsSaveFailure() throws {
+        let (store, client, settings, _) = try setup()
+        store.setPresentationEnabled(true); try client.respond(ready()); try client.respond(ready("split"))
+        settings.failSave = true
+        store.selectSplit(.fiftyFifty)
+        let applied = ready("split", overrides: ["split": ["numerator": 1, "denominator": 2]])
+        try client.respond(applied)
+        XCTAssertTrue(store.state.ready)
+        XCTAssertEqual(store.currentSplit, .fiftyFifty)
+        XCTAssertEqual(store.appliedSplit, .fiftyFifty)
+        XCTAssertTrue(store.state.error)
+        XCTAssertTrue(store.state.message.contains("storage unavailable"))
+        XCTAssertEqual(settings.settings.split(for: 99), .default)
+        store.poll(); try client.respond(applied)
+        XCTAssertTrue(store.state.message.contains("storage unavailable"))
+    }
+
+    func testLegacySplitMigratesToCanonicalDictionaryWithoutLosingPreferences() throws {
+        let legacy = Data(#"{"schema":1,"service_tag":"ABC1234","monitor_serial":99,"split_numerator":32,"split_denominator":43}"#.utf8)
+        let migrated = try JSONDecoder().decode(AppSettings.self, from: legacy)
+        XCTAssertEqual(migrated.split(for: 99), .default)
+        XCTAssertEqual(migrated.serviceTag, "ABC1234")
+        let data = try JSONEncoder().encode(migrated)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertNil(json["split_numerator"])
+        XCTAssertNil(json["split_denominator"])
+        XCTAssertNotNil(json["splits"])
+        XCTAssertEqual(try JSONDecoder().decode(AppSettings.self, from: data), migrated)
+        let mixed = Data(#"{"schema":1,"monitor_serial":99,"split_numerator":9,"split_denominator":10,"splits":{"99":{"numerator":1,"denominator":2},"100":{"numerator":32,"denominator":43}}}"#.utf8)
+        let settings = try JSONDecoder().decode(AppSettings.self, from: mixed)
+        XCTAssertEqual(settings.split(for: 99), .fiftyFifty)
+        XCTAssertEqual(settings.split(for: 100), .default)
+        let changed = AppSettings(monitorSerial: 99, split: .ninetyTen, splits: settings.splits)
+        XCTAssertEqual(changed.split(for: 99), .ninetyTen)
+        XCTAssertEqual(changed.split(for: 100), .default)
+    }
+
     @MainActor func testUnverifiedPrepareDoesNotContinueToSplit() throws {
         let (store, client, _, _) = try setup()
         store.setPresentationEnabled(true)

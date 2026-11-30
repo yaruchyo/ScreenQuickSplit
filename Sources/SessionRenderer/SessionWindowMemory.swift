@@ -153,9 +153,8 @@ final class SessionWindowMemory {
             } else {
                 original = currentLayout.rebased(entry.original, role: .presentation, to: targetLayout)
             }
-            // Replaying a user's original placement must remain exact.
-            // Private recovery is mandatory. Cosmetic re-expansion on Presentation
-            // is best-effort once its desktop remains usable.
+            // Private recovery is mandatory and fitted to its possibly smaller
+            // desktop. Presentation re-expansion remains best-effort.
             let restored = desired == .split ? Geometry.fit(original, from: targetLayout.privateDesktop,
                                                              to: targetLayout.privateDesktop) : original
             destinations.append(WindowPlacementTarget(window: entry.window, frame: restored,
@@ -172,6 +171,7 @@ final class SessionWindowMemory {
                              target: SessionDesktopLayout) async throws {
         destinations = []; before = []
         var nextMemory: [Saved] = []
+        var shrinks: [WindowPlacementTarget] = []
         for window in windows {
             guard let role = current.owner(of: window.frame), role != .laptop else { continue }
             let old = current.rect(role), new = target.rect(role)
@@ -186,17 +186,20 @@ final class SessionWindowMemory {
                 // Shrink before moving the desktop boundary; keep it on the old desktop.
                 let temporary = Geometry.clamp(CGRect(origin: window.frame.origin, size: final.size), to: old)
                 before.append((window, window.frame))
-                do {
-                    _ = try await applyPlacement([WindowPlacementTarget(window: window, frame: temporary, destination: old)])
-                } catch {
-                    try await restoreBeforeFailure(error.localizedDescription)
-                }
+                shrinks.append(WindowPlacementTarget(window: window, frame: temporary, destination: old))
             }
             destinations.append(WindowPlacementTarget(window: window, frame: final, destination: new,
                 required: current.requiresWindowRelocation(role, to: target)))
             if !Geometry.close(final, translated) {
                 nextMemory.append(Saved(window: window, original: translated, temporary: final, role: role))
             }
+        }
+        // One bounded AX operation for the batch, with rollback limited to the
+        // windows that could receive setters. Planning above has no side effects.
+        do {
+            _ = try await applyPlacement(shrinks)
+        } catch {
+            try await restoreBeforeFailure(error.localizedDescription)
         }
         fitted = nextMemory
     }

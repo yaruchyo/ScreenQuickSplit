@@ -5,12 +5,27 @@ import SessionCore
 /// unmirrors before selecting its smaller modes. No pointer or physical-role APIs.
 @MainActor
 enum SessionTopology {
+    private static func allModes(_ desktop: VirtualDesktop) -> [CGDisplayMode] {
+        CGDisplayCopyAllDisplayModes(desktop.id, nil) as? [CGDisplayMode] ?? []
+    }
+
+    private static func matchingModes(in inventory: [CGDisplayMode], width: Int, height: Int) -> [CGDisplayMode] {
+        inventory.filter {
+            $0.width == width && $0.pixelWidth == width && $0.height == height && $0.pixelHeight == height
+        }
+    }
+
+    private static func unsupportedMode(width: Int, height: Int, roleIndex: Int) -> SplitError {
+        SplitError("macOS does not provide a usable \(width) × \(height) desktop for " +
+            "\(roleIndex == 0 ? "Presentation" : "Private"). Move the divider to give that workspace more room.")
+    }
+
     static func modeInventoryReady(_ desktops: [VirtualDesktop], resolved: Geometry.Resolved) -> Bool {
         guard desktops.count == 2 else { return false }
         return desktops.enumerated().allSatisfy { index, desktop in
-            let modes = CGDisplayCopyAllDisplayModes(desktop.id, nil) as? [CGDisplayMode] ?? []
+            let inventory = allModes(desktop)
             return Set([resolved.widths[index], resolved.totalWidth]).allSatisfy { width in
-                modes.contains { $0.width == width && $0.height == resolved.totalHeight }
+                !matchingModes(in: inventory, width: width, height: resolved.totalHeight).isEmpty
             }
         }
     }
@@ -20,36 +35,32 @@ enum SessionTopology {
         })
     }
 
-    static func modes(_ desktop: VirtualDesktop, width: Int, height: Int) -> [CGDisplayMode] {
-        (CGDisplayCopyAllDisplayModes(desktop.id, nil) as? [CGDisplayMode] ?? []).filter {
-            $0.width == width && $0.pixelWidth == width && $0.height == height && $0.pixelHeight == height &&
-                $0.isUsableForDesktopGUI()
-        }
-    }
-
     static func availableRates(_ desktops: [VirtualDesktop], resolved: Geometry.Resolved) -> [[Double]] {
         guard desktops.count == 2 else { return [] }
         let h = resolved.totalHeight
         return desktops.enumerated().flatMap { index, desktop in
-            Set([resolved.widths[index], resolved.totalWidth]).map { width in
-                modes(desktop, width: width, height: h).map(\.refreshRate)
+            let inventory = allModes(desktop)
+            return Set([resolved.widths[index], resolved.totalWidth]).map { width in
+                matchingModes(in: inventory, width: width, height: h)
+                    .filter { $0.isUsableForDesktopGUI() }.map(\.refreshRate)
             }
         }
     }
 
     static func validateModes(_ desktops: [VirtualDesktop], resolved: Geometry.Resolved) throws {
         for (index, desktop) in desktops.enumerated() {
+            let inventory = allModes(desktop)
             for width in Set([resolved.widths[index], resolved.totalWidth]) {
-                guard !modes(desktop, width: width, height: resolved.totalHeight).isEmpty else {
-                    let available = (CGDisplayCopyAllDisplayModes(desktop.id, nil) as? [CGDisplayMode] ?? []).map {
+                let matches = matchingModes(in: inventory, width: width, height: resolved.totalHeight)
+                guard matches.contains(where: { $0.isUsableForDesktopGUI() }) else {
+                    let available = inventory.map {
                         ["width": $0.width, "height": $0.height, "pixel_width": $0.pixelWidth,
                          "pixel_height": $0.pixelHeight, "hz": $0.refreshRate,
                          "usable": $0.isUsableForDesktopGUI(), "flags": $0.ioFlags] as [String: Any]
                     }
                     Diagnostics.record("unsupported-workspace-mode", ["display_id": desktop.id,
                         "requested_width": width, "requested_height": resolved.totalHeight, "modes": available])
-                    throw SplitError("macOS does not provide a usable \(width) × \(resolved.totalHeight) desktop for " +
-                        "\(index == 0 ? "Presentation" : "Private"). Move the divider to give that workspace more room.")
+                    throw unsupportedMode(width: width, height: resolved.totalHeight, roleIndex: index)
                 }
             }
         }
@@ -60,21 +71,17 @@ enum SessionTopology {
     static func rejectKnownUnsupportedModes(_ desktops: [VirtualDesktop], resolved: Geometry.Resolved) throws {
         for (index, desktop) in desktops.enumerated() {
             let width = resolved.widths[index]
-            let matching = (CGDisplayCopyAllDisplayModes(desktop.id, nil) as? [CGDisplayMode] ?? []).filter {
-                $0.width == width && $0.height == resolved.totalHeight &&
-                    $0.pixelWidth == width && $0.pixelHeight == resolved.totalHeight
-            }
+            let matching = matchingModes(in: allModes(desktop), width: width, height: resolved.totalHeight)
             if !matching.isEmpty && !matching.contains(where: { $0.isUsableForDesktopGUI() }) {
-                throw SplitError("macOS does not provide a usable \(width) × \(resolved.totalHeight) desktop for " +
-                    "\(index == 0 ? "Presentation" : "Private"). Move the divider to give that workspace more room.")
+                throw unsupportedMode(width: width, height: resolved.totalHeight, roleIndex: index)
             }
         }
     }
 
     static func mode(_ desktop: VirtualDesktop, width: Int, height: Int,
                      refreshRate: SessionRefreshRate) throws -> CGDisplayMode {
-        guard let found = modes(desktop, width: width, height: height)
-            .first(where: { refreshRate.matches($0.refreshRate) }) else {
+        guard let found = matchingModes(in: allModes(desktop), width: width, height: height)
+            .first(where: { $0.isUsableForDesktopGUI() && refreshRate.matches($0.refreshRate) }) else {
             throw SplitError("A required \(refreshRate.rawValue) Hz native virtual-display mode is unavailable.")
         }
         return found
@@ -86,6 +93,7 @@ enum SessionTopology {
         guard let ref else { throw SplitError("Missing display transaction.") }
         do { try configure(ref) }
         catch { CGCancelDisplayConfiguration(ref); throw error }
+        // Complete consumes the transaction even when it returns an error.
         try check(CGCompleteDisplayConfiguration(ref, .forSession))
     }
 
