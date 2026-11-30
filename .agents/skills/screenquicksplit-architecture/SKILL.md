@@ -30,5 +30,12 @@ Find the owning boundary before changing behavior. Read its implementation and t
   sharing isolation and recovery behavior when changing capture or topology.
 - Bound pending work and retries. Profile before changing the IOSurface rendering path.
 
+Attachment effects are wired in `ProcessNameOutputAttachment`; the shared async
+lifecycle is `OutputAttachmentSession`. `OutputAttachmentState` owns cleanup intent
+and obligations; `OutputReleasePolicy` routes retries and physical restoration.
+Do not infer native takeover from presentation becoming false during our own inverse.
+The backend retains post-inverse physical evidence across teardown/retries and
+rechecks it at restoration, allowing only virtual-main-origin translation.
+
 Use the [architecture checker](scripts/check_architecture.py) for module/import
 boundaries and [development](../screenquicksplit-development/SKILL.md) for validation.

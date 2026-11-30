@@ -20,11 +20,13 @@ public struct OutputBindingObservation {
     public var independent: Bool?
     public var presentation: Bool?
     public var isDesktop: Bool
+    public var isMirrored: Bool
 
     public init(identityMatches: Bool, sourceIsExclusive: Bool, independent: Bool?,
-                presentation: Bool?, isDesktop: Bool) {
+                 presentation: Bool?, isDesktop: Bool, isMirrored: Bool = false) {
         self.identityMatches = identityMatches; self.sourceIsExclusive = sourceIsExclusive
         self.independent = independent; self.presentation = presentation; self.isDesktop = isDesktop
+        self.isMirrored = isMirrored
     }
 
     public var bound: Bool {
@@ -32,12 +34,18 @@ public struct OutputBindingObservation {
             presentation == true && !isDesktop
     }
     public var restored: Bool {
-        identityMatches && independent == false && presentation == false && isDesktop
+        identityMatches && independent == false && presentation == false && isDesktop && !isMirrored
     }
     public var relinquished: Bool {
         // Native mirroring need not expose the Dell as an independent NSScreen.
         identityMatches && independent == false && presentation == false
     }
+}
+
+/// Cleanup intent survives errors and successful detach until backend teardown has
+/// consumed it. A false presentation readback alone cannot identify a handoff.
+public enum OutputCleanupContext: String {
+    case notStarted, owned, preserveNative
 }
 
 public struct OutputAttachmentState {
@@ -46,6 +54,7 @@ public struct OutputAttachmentState {
     public private(set) var presentationMayBeChanged = false
     public private(set) var nameMayBeChanged = false
     public private(set) var attachCompleted = false
+    public private(set) var cleanupContext: OutputCleanupContext = .notStarted
 
     public init() {}
 
@@ -59,11 +68,24 @@ public struct OutputAttachmentState {
         }
         identity = next
         attachCompleted = false
+        cleanupContext = .notStarted
     }
 
     public mutating func attemptingRole() { roleMayBeChanged = true }
     public mutating func attemptingName() { nameMayBeChanged = true }
     public mutating func attemptingPresentation() { presentationMayBeChanged = true }
+
+    public mutating func beginCleanup() throws {
+        guard identity != nil else { throw SplitError("No output destination is owned.") }
+        if cleanupContext == .notStarted { cleanupContext = .owned }
+    }
+
+    public mutating func preserveNativeSettings(_ observed: OutputBindingObservation) throws {
+        guard identity != nil, observed.relinquished else {
+            throw SplitError("Native output handoff is not verified; cleanup remains pending.")
+        }
+        cleanupContext = .preserveNative
+    }
 
     public mutating func confirmAttach(_ observed: OutputBindingObservation) throws {
         guard identity != nil, roleMayBeChanged, nameMayBeChanged,
@@ -109,6 +131,7 @@ public struct OutputAttachmentState {
         }
         roleMayBeChanged = false; presentationMayBeChanged = false; nameMayBeChanged = false
         identity = nil; attachCompleted = false
+        cleanupContext = .preserveNative
     }
 
     public mutating func destinationRemoved(_ removedDisplay: UInt32) throws {
@@ -119,5 +142,6 @@ public struct OutputAttachmentState {
         // from desktop enumeration (an output-only display is absent there too).
         roleMayBeChanged = false; presentationMayBeChanged = false; nameMayBeChanged = false
         self.identity = nil; attachCompleted = false
+        cleanupContext = .preserveNative
     }
 }

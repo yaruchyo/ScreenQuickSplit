@@ -42,6 +42,10 @@ final class RetainedSessionBackend: SessionBackend {
     private var externalOutputChanged = false
     private var outputAcquired = false
     private var destinationWasRemoved = false
+    // A user/native change during teardown permanently revokes saved-layout
+    // restoration for this session, including subsequent cleanup retries.
+    private var preservePhysicalOnRelease = false
+    private var releasePhysicalBaseline: PhysicalConfiguration?
     private var retiringDisplayIDs: Set<CGDirectDisplayID> = []
     var onFailure: (() -> Void)?
 
@@ -119,6 +123,7 @@ final class RetainedSessionBackend: SessionBackend {
         // A CG remove event, unlike exclusion from online/NSScreen lists by
         // output-only mode, ends the physical destination generation.
         destinationWasRemoved = true
+        attachment.invalidateDestination(id)
         externalOutputChanged = true
         invalidatePublication()
         Diagnostics.record("physical-destination-removed", diagnostic())
@@ -199,6 +204,8 @@ final class RetainedSessionBackend: SessionBackend {
             throw SplitError("Release the current retained session before preparing again.")
         }
         destinationWasRemoved = false
+        preservePhysicalOnRelease = false
+        releasePhysicalBaseline = nil
         guard let target, CGDisplayVendorNumber(target) == 0x10ac,
               CGDisplayModelNumber(target) == 0xa243,
               CGDisplayBounds(target).size == CGSize(width: 3440, height: 1440) else {
@@ -268,11 +275,7 @@ final class RetainedSessionBackend: SessionBackend {
             size: size, sources: desktops.filter { CGDisplayMirrorsDisplay($0.id) == 0 }.map { cocoaRect($0.bounds) }) else {
             throw SplitError("The carrier cannot be hosted outside the usable/shareable workspaces.")
         }
-        let window = SessionCarrier(contentRect: frame,
-            styleMask: [.borderless], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false; window.hasShadow = false; window.ignoresMouseEvents = true
-        window.collectionBehavior = [.stationary, .ignoresCycle, .canJoinAllSpaces, .fullScreenAuxiliary]
-        window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)) - 1)
+        let window = SessionCarrier.make(frame: frame)
         let view = SessionComposite(frame: CGRect(origin: .zero, size: size))
         window.contentView = view
         carrier = window; composite = view
@@ -295,11 +298,7 @@ final class RetainedSessionBackend: SessionBackend {
             }
         }
         try await memory.initialPlacement(dell: target, presentation: desktops[0].id)
-        window.styleMask.insert(.fullSizeContentView)
-        window.titlebarAppearsTransparent = true; window.titleVisibility = .hidden
-        window.collectionBehavior = [.stationary, .ignoresCycle, .canJoinAllSpaces, .fullScreenAuxiliary]
-        window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)) - 1)
-        window.ignoresMouseEvents = true
+        window.configurePresentation(attached: true)
         try positionCarrier()
         window.orderBack(nil)
         try ensureAttachment()
@@ -311,7 +310,7 @@ final class RetainedSessionBackend: SessionBackend {
     private func ensureAttachment() throws {
         guard observe().attached else {
             Diagnostics.record("attachment-check-failed", diagnostic())
-            throw SplitError("Exact carrier-to-Dell attachment was lost or cannot be verified.")
+            throw SplitError("The exclusive output source is no longer verified.")
         }
     }
 
@@ -535,7 +534,7 @@ final class RetainedSessionBackend: SessionBackend {
         try await retireFeeds()
         // Also cover explicit Quit and failures that arrive before the next health
         // timer. An external role change must not take the ordinary restore path.
-        if outputAcquired, attachment.cleanupPending, let carrier,
+        if outputAcquired, attachment.cleanupPending, attachment.cleanupContext == .notStarted, let carrier,
            !attachment.isBound(window: carrier, to: target) {
             let detail = attachmentSnapshot().detail
             externalOutputChanged = externalOutputChanged || detail["presentation"] as? Bool == false ||
@@ -543,18 +542,27 @@ final class RetainedSessionBackend: SessionBackend {
         }
         var attachmentFailure: Error?
         do {
-            if destinationWasRemoved, let carrier {
-                // Never address a reconnected endpoint with an old lease's setters.
-                try attachment.destinationRemoved(window: carrier, from: target)
-            } else if externalOutputChanged, let carrier {
-                try await attachment.relinquish(window: carrier, from: target)
-            } else if let carrier, attachment.cleanupPending || attachment.isBound(window: carrier, to: target) {
-                try await attachment.detach(window: carrier, from: target)
+            if let carrier {
+                switch OutputReleasePolicy.action(removed: destinationWasRemoved,
+                    context: attachment.cleanupContext, externalChange: externalOutputChanged,
+                    cleanupPending: attachment.cleanupPending,
+                    bound: attachment.isBound(window: carrier, to: target)) {
+                case .remove: try attachment.destinationRemoved(window: carrier, from: target)
+                case .relinquish: try await attachment.relinquish(window: carrier, from: target)
+                case .detach: try await attachment.detach(window: carrier, from: target)
+                case .none: break
+                }
             }
         } catch {
             // Preserve the lease/blank carrier for retry, but never make local
             // desktop cleanup depend on readback from a missing physical sink.
             attachmentFailure = error
+        }
+        // Observe AFTER our inverse, then compare immediately before restoration.
+        // Relative physical geometry ignores global origin shifts caused solely
+        // by retiring a virtual main display. Other changes preserve native state.
+        if attachmentFailure == nil, !attachment.cleanupPending, releasePhysicalBaseline == nil {
+            releasePhysicalBaseline = PhysicalConfiguration()
         }
         let originalDell = nativeDellAvailable(target)
         let useDell = originalDell && CGDisplayIsActive(target) != 0 &&
@@ -578,10 +586,29 @@ final class RetainedSessionBackend: SessionBackend {
         desktops = []
         try await wait { self.retiringDisplayIDs.isDisjoint(with: Set(onlineDisplays())) }
         retiringDisplayIDs = []
-        let restorePhysical = !externalOutputChanged && nativeDellAvailable(target)
+        let physicalUnchanged = nativeDellAvailable(target) &&
+            releasePhysicalBaseline?.preserved(relativeTo: laptop) == true
+        if releasePhysicalBaseline != nil, !physicalUnchanged { preservePhysicalOnRelease = true }
+        let restorePhysical = OutputReleasePolicy.canRestore(removed: destinationWasRemoved,
+            context: attachment.cleanupContext,
+            externalChange: externalOutputChanged || preservePhysicalOnRelease,
+            cleanupPending: attachment.cleanupPending, inverseFailed: attachmentFailure != nil,
+            physicalStateUnchanged: physicalUnchanged)
         if restorePhysical {
             try original.restore()
-            try await wait { original.preserved() }
+            releasePhysicalBaseline = PhysicalConfiguration()
+            do {
+                try await wait {
+                    // No further setters on a disconnected/replaced endpoint.
+                    guard !self.destinationWasRemoved else { return true }
+                    return original.preserved()
+                }
+            } catch {
+                // Do not replay saved settings on retry after an uncertain restore
+                // or a native change during its readback window.
+                preservePhysicalOnRelease = true
+                throw error
+            }
         }
         try await memory.apply(locals.compactMap { window, id, local in
             guard CGDisplayIsActive(id) != 0, SessionTopology.screens().contains(id) else { return nil }
@@ -603,6 +630,8 @@ final class RetainedSessionBackend: SessionBackend {
         arrangementCandidate = nil; arrangementChangeBegan = nil
         externalOutputChanged = false
         outputAcquired = false
+        preservePhysicalOnRelease = false
+        releasePhysicalBaseline = nil
     }
 
     private func nativeDellAvailable(_ id: CGDirectDisplayID) -> Bool {

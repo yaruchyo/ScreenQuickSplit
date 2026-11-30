@@ -47,11 +47,20 @@ final class SessionWindowMemory {
         let targets = initial.map { entry -> WindowPlacementTarget in
             let id = entry.physicalID == dell ? presentation : entry.physicalID
             let bounds = CGDisplayBounds(id)
+            let frame = Self.initialFrame(local: entry.local, destination: bounds,
+                                          relocating: entry.physicalID == dell)
             return WindowPlacementTarget(window: entry.window,
-                frame: entry.local.offsetBy(dx: bounds.minX, dy: bounds.minY),
+                frame: frame,
                 destination: bounds, required: entry.physicalID == dell)
         }
         _ = try await applyPlacement(targets)
+    }
+
+    /// Match the requested rectangle to the position the AX mover can submit,
+    /// without resizing windows or changing optional laptop placement intent.
+    static func initialFrame(local: CGRect, destination: CGRect, relocating: Bool) -> CGRect {
+        let translated = local.offsetBy(dx: destination.minX, dy: destination.minY)
+        return relocating ? Geometry.clamp(translated, to: destination) : translated
     }
 
     private func requireWindowed(_ windows: [ManagedWindow]) throws {

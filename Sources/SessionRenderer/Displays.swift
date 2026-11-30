@@ -39,6 +39,8 @@ struct PhysicalConfiguration {
     }
     let entries: [Entry]
 
+    init(entries: [Entry]) { self.entries = entries }
+
     init() {
         entries = onlineDisplays().filter { CGDisplayVendorNumber($0) != virtualVendor }.map {
             Entry(id: $0, serial: CGDisplaySerialNumber($0), vendor: CGDisplayVendorNumber($0),
@@ -79,13 +81,26 @@ struct PhysicalConfiguration {
         try check(result)
     }
 
-    func preserved() -> Bool {
-        let online = Set(onlineDisplays())
+    func preserved(relativeTo anchor: CGDirectDisplayID? = nil) -> Bool {
+        preserved(comparedTo: PhysicalConfiguration(), relativeTo: anchor)
+    }
+
+    func preserved(comparedTo current: PhysicalConfiguration, relativeTo anchor: CGDirectDisplayID? = nil) -> Bool {
+        guard Set(entries.map(\.id)) == Set(current.entries.map(\.id)) else { return false }
+        var savedOrigin = CGPoint.zero, currentOrigin = CGPoint.zero
+        if let anchor {
+            guard let saved = entries.first(where: { $0.id == anchor }),
+                  let now = current.entries.first(where: { $0.id == anchor }) else { return false }
+            savedOrigin = saved.bounds.origin; currentOrigin = now.bounds.origin
+        }
         return entries.allSatisfy { e in
-            guard online.contains(e.id), CGDisplaySerialNumber(e.id) == e.serial,
-                  Geometry.close(CGDisplayBounds(e.id), e.bounds), CGDisplayMirrorsDisplay(e.id) == e.mirror else { return false }
-            guard let expected = e.mode else { return true }
-            guard let actual = CGDisplayCopyDisplayMode(e.id) else { return false }
+            guard let now = current.entries.first(where: { $0.id == e.id }),
+                  now.serial == e.serial, now.vendor == e.vendor,
+                  Geometry.close(now.bounds.offsetBy(dx: -currentOrigin.x, dy: -currentOrigin.y),
+                                 e.bounds.offsetBy(dx: -savedOrigin.x, dy: -savedOrigin.y)),
+                  now.mirror == e.mirror else { return false }
+            guard let expected = e.mode else { return now.mode == nil }
+            guard let actual = now.mode else { return false }
             return actual.pixelWidth == expected.pixelWidth && actual.pixelHeight == expected.pixelHeight &&
                 actual.width == expected.width && actual.height == expected.height &&
                 abs(actual.refreshRate - expected.refreshRate) < 0.1

@@ -17,6 +17,7 @@ struct AttachmentSnapshot {
 protocol NativeOutputAttachment: AnyObject {
     var available: Bool { get }
     var cleanupPending: Bool { get }
+    var cleanupContext: OutputCleanupContext { get }
     var restoreNativeOnSwitchFailure: Bool { get }
     var requiresFreshRendererAfterRelease: Bool { get }
     func snapshot() -> AttachmentSnapshot
@@ -25,9 +26,32 @@ protocol NativeOutputAttachment: AnyObject {
     func detach(window: NSWindow, from display: CGDirectDisplayID) async throws
     func relinquish(window: NSWindow, from display: CGDirectDisplayID) async throws
     func destinationRemoved(window: NSWindow, from display: CGDirectDisplayID) throws
+    func invalidateDestination(_ display: CGDirectDisplayID)
 }
 
 final class SessionCarrier: NSWindow {
+    static func make(frame: CGRect) -> SessionCarrier {
+        let window = SessionCarrier(contentRect: frame, styleMask: [.borderless],
+                                    backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.hasShadow = false
+        window.configurePresentation()
+        return window
+    }
+
+    /// WindowServer may change these properties during attachment. Reapply the
+    /// same policy at that boundary; full-size content is enabled only afterward.
+    func configurePresentation(attached: Bool = false) {
+        if attached {
+            styleMask.insert(.fullSizeContentView)
+            titlebarAppearsTransparent = true
+            titleVisibility = .hidden
+        }
+        ignoresMouseEvents = true
+        collectionBehavior = [.stationary, .ignoresCycle, .canJoinAllSpaces, .fullScreenAuxiliary]
+        level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)) - 1)
+    }
+
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
     override func constrainFrameRect(_ rect: NSRect, to screen: NSScreen?) -> NSRect { rect }
