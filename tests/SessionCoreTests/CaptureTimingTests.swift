@@ -47,4 +47,36 @@ final class CaptureTimingTests: XCTestCase {
         XCTAssertEqual(timing.completeFrames, 1)
         XCTAssertEqual(timing.maximumCallbackGap, 0)
     }
+
+    func testReportingResetPreservesGapsAcrossFrameAndIdleIntervals() {
+        var timing = CaptureTiming()
+        timing.recordFrame(displayedAt: 1, receivedAt: 1.01, submittedAt: 1.012)
+        timing.recordFrame(displayedAt: 1.02, receivedAt: 1.03, submittedAt: 1.033)
+        timing.recordIdle()
+
+        timing.resetInterval()
+        XCTAssertEqual(timing.completeFrames, 0)
+        XCTAssertEqual(timing.idleCallbacks, 0)
+        XCTAssertEqual(timing.sourceTimestampSamples, 0)
+        XCTAssertEqual(timing.sourceToLayerTotal, 0)
+        XCTAssertEqual(timing.sourceToLayerMaximum, 0)
+        XCTAssertEqual(timing.callbackTotal, 0)
+        XCTAssertEqual(timing.callbackMaximum, 0)
+        XCTAssertEqual(timing.maximumCallbackGap, 0)
+
+        // The first frame after a report must retain the inter-report gap.
+        timing.recordFrame(displayedAt: 1.22, receivedAt: 1.23, submittedAt: 1.231)
+        XCTAssertEqual(timing.completeFrames, 1)
+        XCTAssertEqual(timing.maximumCallbackGap, 0.2, accuracy: 0.000001)
+        XCTAssertEqual(timing.sourceToLayerTotal, 0.011, accuracy: 0.000001)
+
+        timing.resetInterval()
+        timing.recordIdle()
+        timing.resetInterval()
+        // An idle-only report also preserves continuity without inventing frames.
+        timing.recordFrame(displayedAt: 2.22, receivedAt: 2.23, submittedAt: 2.231)
+        XCTAssertEqual(timing.completeFrames, 1)
+        XCTAssertEqual(timing.idleCallbacks, 0)
+        XCTAssertEqual(timing.maximumCallbackGap, 1, accuracy: 0.000001)
+    }
 }

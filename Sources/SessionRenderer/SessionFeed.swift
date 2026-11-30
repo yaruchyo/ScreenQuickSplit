@@ -174,7 +174,7 @@ final class SessionFeed: NSObject, SCStreamOutput, SCStreamDelegate {
                 "includes_idle_time": true, "measurement_end": "layer-assignment",
                 "physical_output_verified": false])
         }
-        timing = CaptureTiming()
+        timing.resetInterval()
         timingStarted = finishing ? 0 : now
     }
 

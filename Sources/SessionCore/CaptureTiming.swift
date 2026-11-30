@@ -15,6 +15,14 @@ public struct CaptureTiming {
 
     public init() {}
 
+    /// Start a new reporting interval without losing a gap that spans reports.
+    /// A new stream uses a new instance so timing never crosses stream lifetimes.
+    public mutating func resetInterval() {
+        let previousReceived = lastReceived
+        self = Self()
+        lastReceived = previousReceived
+    }
+
     public mutating func recordIdle() { idleCallbacks += 1 }
 
     public mutating func recordFrame(displayedAt: Double?, receivedAt: Double, submittedAt: Double) {

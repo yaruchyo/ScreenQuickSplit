@@ -46,6 +46,19 @@ launched. Subsequent status reports Split ready with no error; the helper select
 120 Hz without fallback. Physical frame delivery and perceived responsiveness
 still require their own evidence.
 
+## Capture timing continuity
+
+The follow-up to commit `199bbc6` preserves the last complete-frame arrival across
+diagnostic reporting intervals, including idle-only intervals. Each new stream
+starts fresh; interval counters still reset. A regression test covers the boundary.
+
+On 2026-11-30, 48 core, 5 renderer, 7 protocol, 20 app and 56 tooling tests passed,
+along with architecture/handbook validation and scoped Ruff. The signed release
+build and its status/quit check passed with both permissions granted and no
+retained resources. The new app/helper were launched from
+`dist/ScreenQuickSplit.app`; status was connected, idle, error-free and toggle-enabled.
+Physical frame delivery, input latency and thermal impact remain unmeasured here.
+
 ## Measured hybrid baseline
 
 Installed version **0.3.0, build 3** occupies **81,744 KiB allocated** (`du`). Sixteen
