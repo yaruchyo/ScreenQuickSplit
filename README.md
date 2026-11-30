@@ -16,8 +16,6 @@ Adjust their proportions. Share one workspace. Return to full width with one tog
 
 **[Download technical previews](https://github.com/yaruchyo/ScreenQuickSplit/releases)** · [Installation guide](docs/installation.md)
 
-**[BSL 1.1 → MIT after four years](LICENSE).** Personal, noncommercial production use and all non-production use are permitted.
-
 </div>
 
 ## Overview
