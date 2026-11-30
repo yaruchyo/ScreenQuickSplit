@@ -39,33 +39,64 @@ It does not install or launch the application, change a display role, or request
 privacy permissions. It mounts the image read-only for verification and unmounts it.
 Earlier output is retained if creation or verification fails.
 
-## Prepare a version
+## Choose the next version with the pull request title
 
-Update these metadata together:
+Every merged PR releases a version. Use a Conventional Commit title:
 
-- `ProductIdentity.version` and `build` in `Sources/ScreenQuickSplitProtocol/SessionProtocol.swift`.
-- `CFBundleShortVersionString` and `CFBundleVersion` in both `resources/macos/*Info.plist` files.
-- The project version in `pyproject.toml`; refresh `uv.lock` with `uv lock`.
+| Title | Bump | Example from 0.5.8 |
+|---|---|---|
+| `feat: add a feature` | Minor | 0.6.0 |
+| `fix: correct a bug` | Patch | 0.5.9 |
+| `chore: update tooling` | Patch | 0.5.9 |
+| `docs: update README` | Patch | 0.5.9 |
+| `refactor:`, `test:`, `ci:`, `perf:`, `build:`, `style:`, `revert:` | Patch | 0.5.9 |
+| Any supported prefix with `!`, e.g. `feat!:` or `fix(api)!:` | Major | 1.0.0 |
 
-`tools/release_metadata.py --tag v<version>` rejects inconsistent metadata. Keep
-bundle IDs, executable names, and window-owner attribution stable.
+Optional scopes work: `fix(renderer): recover after reconnect`. A nonempty
+description is required. Unsupported titles fail before allocating a version.
+The title is read as data from the event JSON, never interpolated into shell code.
+Breaking-change bodies are not used: put `!` in the PR title.
+
+Do not manually bump versions in a PR or push release tags. The automation updates
+the Swift product version/build, both app/helper plists, `pyproject.toml`, and the
+root package version in `uv.lock`, preserving dependency pins. The build number
+increments once per new release. `tools/release_metadata.py --tag v<version>`
+checks the source and bundle identity. Keep bundle IDs and window-owner names stable.
 
 ## GitHub workflows
 
-### Build technical preview
+### Release merged pull request
 
-`.github/workflows/ci.yml` runs on pull requests, pushes to `main`/`master`, and manual
-dispatch. It tests, lints, builds, packages, and uploads a 14-day workflow artifact.
-It has read-only repository permissions and does not create a release.
+`.github/workflows/release.yml` listens only for `pull_request_target: closed` into
+`main`, and runs its job only when `merged == true`. The base-repository event
+allows publication after merging fork PRs too. It never checks out an unmerged PR
+head. Opening/updating a PR, closing without merging, branch pushes, and tag pushes
+do not build or publish. A closed unmerged PR can show a skipped workflow.
 
-### Publish technical preview
+The release sequence is:
 
-`.github/workflows/release.yml` runs on a `vMAJOR.MINOR.PATCH` tag push, or manual
-dispatch with an existing tag. It checks out that exact tag, performs all checks,
-then verifies the checksum and calls `gh release create` directly. Release notes
-come from `.github/release-notes.md` plus GitHub's generated notes. The result is a
-prerelease with the DMG and checksum attached, not marked Latest. GitHub rejects an
-existing release; inspect incomplete drafts explicitly before retrying.
+1. Fetch `main` and confirm the event's merged commit is an ancestor.
+2. Read its current version, apply the title's bump, and make a local release commit.
+3. Test and lint that pinned snapshot, then build and verify the signed arm64 DMG.
+4. Atomically push the version update to `main` and an annotated `vMAJOR.MINOR.PATCH`
+   tag identifying the PR, merge commit, and source snapshot.
+5. Create an unpublished draft, upload the DMG and `SHA256SUMS.txt`, verify uploaded
+   asset digests, then publish it as a prerelease (not Latest).
+
+The version commit uses `github-actions[bot]` and its GitHub noreply email. The
+workflow publishes directly, so it does not depend on a bot-created tag triggering
+another workflow. Release notes combine `.github/release-notes.md` with GitHub's
+generated notes. Publishing starts only after tests and packaging succeed.
+
+### Manual technical preview
+
+`.github/workflows/ci.yml` is manual-only (`workflow_dispatch`). It tests, lints,
+builds, packages, and uploads a 14-day Actions artifact. It does not bump versions
+or create releases. It remains available for explicitly requested pre-merge checks:
+
+```sh
+gh workflow run ci.yml --repo yaruchyo/ScreenQuickSplit --ref <branch>
+```
 
 Both use the Apple Silicon `macos-26` runner, Xcode 26.3 and Python 3.13. Actions are
 pinned to reviewed commit SHAs. Runner images evolve, so a missing toolchain must be
@@ -73,30 +104,35 @@ reviewed rather than silently bypassing checks. This runner OS need not match th
 supported runtime: CI tests are hardware-free and never enable output attachment.
 
 Publishing uses `GITHUB_TOKEN` with `contents: write`, scoped to the release job.
-No personal token or Apple certificate is needed. Keep write-enabled release runs
-limited to trusted tags/workflow dispatches.
+No personal token or Apple certificate is needed. If branch rules are enabled,
+they must permit the release bot's fast-forward version commit; the workflow does
+not bypass protections or force-push. You review and merge PRs manually.
 
-## Publish when ready
+## Concurrent merges and retries
 
-The repository remote is `git@github.com:yaruchyo/ScreenQuickSplit.git`. Confirm
-that GitHub/SSH authentication uses the intended `yaruchyo` account. The local
-branch may be `master` while an empty GitHub repository initially names `main`;
-choose the destination deliberately on the first push.
+The shared `release-main` concurrency group uses `queue: max` and never cancels an
+active release. GitHub supports up to 100 pending runs; queue order is not a
+guarantee of PR merge order. Each job pins the latest `main` snapshot when it starts,
+so it can include other PRs already merged. The tag always identifies exactly the
+candidate that was tested and built; version bumps follow release execution order.
 
-After reviewing and committing the release changes, an example first publication is:
+If another PR merges during the build, only version fields are applied to the new
+`main` tip and pushed without force. Its newer code/dependency changes are preserved;
+the release tag still points to the original tested candidate. This produces a
+separate metadata commit on `main` in that race. Conflicting version edits fail
+rather than overwrite a manual version change. Newer merges get their own releases.
 
-```sh
-git push -u origin HEAD:main
-git tag -a v0.5.6 -m "Screen Quick Split 0.5.6 technical preview"
-git push origin v0.5.6
-```
+Use **Actions → Release merged pull request → Re-run all jobs** to retry a failure.
+Before the atomic push there is no remote version/tag allocation. After that push,
+the tag's PR receipt makes retries reuse the same candidate and version. Incomplete
+draft assets can be replaced; already-published release assets are never overwritten.
+A completed release is a no-op on rerun. An unrelated tag/version conflict fails
+explicitly. Network/API errors are not treated as missing releases.
 
-These are publishing commands, not part of local validation. A manual workflow
-dispatch requires the workflow to exist on the remote default branch already:
-
-```sh
-gh workflow run release.yml --repo yaruchyo/ScreenQuickSplit -f tag=v0.5.6
-```
+If a run was canceled before allocation, rerun that original merged-PR run. Invalid
+titles remain in the original event on rerun; check the PR title before merging.
+Manual recovery of a malformed-title event or an externally modified published
+release requires inspecting the source/tag/asset state first.
 
 The README links to the Releases listing rather than `/releases/latest`, because
 these assets are prereleases.

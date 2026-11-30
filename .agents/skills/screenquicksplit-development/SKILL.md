@@ -25,6 +25,9 @@ Keep distinct failure cases for publication, recovery and installation rollback.
 Compare packaging metadata to its source rather than hard-coding each release.
 
 Preview CI uses explicit ad-hoc signing and never grants runtime compatibility.
+Automatic releases start only after a PR merges into `main`; its Conventional
+Commit title controls the version bump. Do not hand-bump versions or push release
+tags. The [release guide](../../../docs/releasing.md) covers retries and concurrency.
 Native setup tests redirect every effect to temporary repository build folders;
 they must never invoke administrator authorization or write `/Library`. DMG checks
 mount read-only and verify app/helper signatures and architecture before publishing.

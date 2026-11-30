@@ -1,24 +1,25 @@
-name: Publish technical preview
+name: Release merged pull request
 
 on:
-  push:
-    tags: ['v*']
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: 'Existing version tag (for example v0.5.6)'
-        required: true
-        type: string
+  # Base-repository permissions also work for merged fork PRs. Never check out
+  # the PR head: the merged-only job builds approved source from main.
+  pull_request_target:
+    types: [closed]
+    branches: [main]
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ inputs.tag || github.ref_name }}
+  group: release-main
+  # Keep pending merges instead of replacing all but the newest pending run.
+  # https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency
+  queue: max
   cancel-in-progress: false
 
 jobs:
   release:
+    if: github.event.pull_request.merged == true
     runs-on: macos-26
     timeout-minutes: 40
     permissions:
@@ -26,42 +27,37 @@ jobs:
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
       CODE_SIGN_IDENTITY: '-'
-      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
     steps:
-      - name: Validate tag syntax
-        run: |
-          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          ref: main
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.13'
       - uses: astral-sh/setup-uv@94527f2e458b27549849d47d273a16bec83a01e9 # v7
-      - name: Validate tagged source
+      - name: Prepare version from merged PR title
+        id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           test "$(uname -m)" = arm64
-          test "$(git rev-parse HEAD)" = "$(git rev-parse "$RELEASE_TAG^{commit}")"
-          python3 -B tools/release_metadata.py --tag "$RELEASE_TAG"
+          python3 -B tools/release.py prepare
       - name: Test and lint
+        if: steps.prepare.outputs.build == 'true'
         run: |
           uv run --locked python -B tools/test.py
           uv run --locked ruff check tools tests/tooling .agents/skills/*/scripts
       - name: Build and verify release package
+        if: steps.prepare.outputs.build == 'true'
         run: |
           python3 -B tools/build.py
           python3 -B tools/package_dmg.py
-      - name: Publish prerelease with assets
-        working-directory: dist
+      - name: Publish version commit, tag and verified assets
+        if: steps.prepare.outputs.build == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
         run: |
-          shasum -a 256 -c SHA256SUMS.txt
-          gh release create "$RELEASE_TAG" \
-            "ScreenQuickSplit-${RELEASE_TAG#v}-arm64.dmg" SHA256SUMS.txt \
-            --repo "$GH_REPO" --verify-tag --prerelease --latest=false \
-            --title "Screen Quick Split ${RELEASE_TAG#v} — technical preview" \
-            --generate-notes --notes-file "$GITHUB_WORKSPACE/.github/release-notes.md"
+          gh auth setup-git
+          python3 -B tools/release.py publish

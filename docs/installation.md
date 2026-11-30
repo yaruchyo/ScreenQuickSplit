@@ -2,8 +2,8 @@
 
 Download the Apple Silicon DMG and `SHA256SUMS.txt` from
 [GitHub Releases](https://github.com/yaruchyo/ScreenQuickSplit/releases).
-Release files appear after a version tag is published; GitHub's automatically
-generated source archives are not installers.
+Release files appear after a merged pull request passes the release workflow.
+GitHub's automatically generated source archives are not installers.
 
 The [Business Source License 1.1](../LICENSE) permits personal, noncommercial
 production use and all non-production use, including business evaluation. Business

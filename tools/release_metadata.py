@@ -12,6 +12,71 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from tools.bundles import helper_path  # noqa: E402
 
+VERSION_FILES = (
+    "Sources/ScreenQuickSplitProtocol/SessionProtocol.swift",
+    "resources/macos/AppInfo.plist",
+    "resources/macos/HelperInfo.plist",
+    "pyproject.toml",
+    "uv.lock",
+)
+TITLE = re.compile(
+    r"(?P<type>feat|fix|chore|docs|refactor|test|ci|perf|build|style|revert)"
+    r"(?:\([^()\r\n]+\))?(?P<breaking>!)?: [^\s].*"
+)
+
+
+def next_version(version: str, title: str) -> str:
+    match = TITLE.fullmatch(title)
+    if not match or "\n" in title or "\r" in title:
+        raise ValueError("PR title must use a supported Conventional Commit prefix, e.g. fix: ...")
+    major, minor, patch = map(int, version.split("."))
+    if match["breaking"]:
+        return f"{major + 1}.0.0"
+    if match["type"] == "feat":
+        return f"{major}.{minor + 1}.0"
+    return f"{major}.{minor}.{patch + 1}"
+
+
+def replace_one(text: str, pattern: str, replacement: str) -> str:
+    result, count = re.subn(pattern, lambda _: replacement, text, flags=re.MULTILINE)
+    if count != 1:
+        raise ValueError(f"Expected one version field for {pattern!r}; got {count}")
+    return result
+
+
+def set_version(root: Path, version: str, build: str) -> dict:
+    """Update only version fields, preserving formatting and dependency pins."""
+    version_pair({"CFBundleShortVersionString": version, "CFBundleVersion": build})
+    current = metadata(root)
+    old = re.escape(current["version"])
+    changes = {}
+    for relative in VERSION_FILES:
+        path = root / relative
+        text = path.read_text()
+        if relative.endswith(".swift"):
+            for key, value in (("version", version), ("build", build)):
+                text = replace_one(text, rf'public static let {key} = "[^"]+"',
+                                   f'public static let {key} = "{value}"')
+        elif relative.endswith(".plist"):
+            for key, value in (("CFBundleShortVersionString", version), ("CFBundleVersion", build)):
+                pattern = rf"(<key>{key}</key>\s*<string>)[^<]+(</string>)"
+                matches = list(re.finditer(pattern, text))
+                if len(matches) != 1:
+                    raise ValueError(f"Expected one {key} in {relative}")
+                match = matches[0]
+                text = text[:match.start()] + match[1] + value + match[2] + text[match.end():]
+        elif relative == "pyproject.toml":
+            text = replace_one(text, rf'^version = "{old}"$', f'version = "{version}"')
+        else:
+            pattern = rf'(\[\[package\]\]\nname = "screenquicksplit"\n)version = "{old}"'
+            text = replace_one(text, pattern,
+                               f'[[package]]\nname = "screenquicksplit"\nversion = "{version}"')
+        changes[path] = text
+    # Validate every input before writing any version file.
+    for path, text in changes.items():
+        path.write_text(text)
+    return metadata(root, tag=f"v{version}")
+
 
 def version_pair(info: dict) -> tuple[str, str]:
     version, build = info.get("CFBundleShortVersionString"), info.get("CFBundleVersion")
