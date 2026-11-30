@@ -27,6 +27,11 @@ final class RetainedSessionBackend: SessionBackend {
     private var hasDecisionLayout = false
     private var publishedMode: WorkspaceMode?
     private var physicalRecord: [String: Any]?
+    private var requestedRefreshRate: SessionRefreshRate = .hz60
+    private var refreshRate: SessionRefreshRate = .hz60
+    private var attachmentSamples = 0
+    private var attachmentTotalSeconds = 0.0
+    private var attachmentMaximumSeconds = 0.0
     private(set) var layout = SessionLayout(side: .left, offset: 0)
     private var laptopOrigin: CGPoint?
     private var arrangements = SessionLayoutMemory()
@@ -60,13 +65,20 @@ final class RetainedSessionBackend: SessionBackend {
     }
     private func attachmentSnapshot() -> AttachmentSnapshot {
         if decisionDepth > 0, let decisionAttachment { return decisionAttachment }
+        let started = ProcessInfo.processInfo.systemUptime
+        let interval = RendererTrace.begin("ObserveAttachment")
         let snapshot = attachment.snapshot()
+        RendererTrace.end("ObserveAttachment", interval)
+        let elapsed = ProcessInfo.processInfo.systemUptime - started
+        attachmentSamples += 1
+        attachmentTotalSeconds += elapsed
+        attachmentMaximumSeconds = max(attachmentMaximumSeconds, elapsed)
         if decisionDepth > 0 { decisionAttachment = snapshot }
         return snapshot
     }
     private func currentLayout() -> SessionDesktopLayout? {
         if decisionDepth > 0, hasDecisionLayout { return decisionLayout }
-        let snapshot = laptop.flatMap { SessionTopology.layout(desktops, laptop: $0) }
+        let snapshot = laptop.flatMap { SessionTopology.layout(desktops, laptop: $0, refreshRate: refreshRate) }
         if decisionDepth > 0 { decisionLayout = snapshot; hasDecisionLayout = true }
         return snapshot
     }
@@ -211,16 +223,28 @@ final class RetainedSessionBackend: SessionBackend {
         }
         original = saved; self.laptop = laptop; targetSerial = CGDisplaySerialNumber(target)
         physicalRecord = displayJSON(target)
+        requestedRefreshRate = .preferred(physicalHz: saved.entries.first { $0.id == target }?.mode?.refreshRate)
+        attachmentSamples = 0; attachmentTotalSeconds = 0; attachmentMaximumSeconds = 0
         layout = SessionLayout.infer(laptop: CGDisplayBounds(laptop), dell: CGDisplayBounds(target))
         laptopOrigin = try layout.origin(laptop: CGDisplayBounds(laptop).size)
-        desktops.append(try VirtualDesktop(index: 0, supportsFullWidth: true, identityOffset: virtualIdentityOffset))
-        desktops.append(try VirtualDesktop(index: 1, supportsFullWidth: true, identityOffset: virtualIdentityOffset))
+        desktops.append(try VirtualDesktop(index: 0, supportsFullWidth: true, identityOffset: virtualIdentityOffset,
+                                          refreshRate: requestedRefreshRate))
+        desktops.append(try VirtualDesktop(index: 1, supportsFullWidth: true, identityOffset: virtualIdentityOffset,
+                                          refreshRate: requestedRefreshRate))
         try await wait { self.desktops.allSatisfy { CGDisplayIsOnline($0.id) != 0 } }
         try await wait {
-            self.desktops.allSatisfy { (try? SessionTopology.mode($0, width: 3440)) != nil }
+            self.requestedRefreshRate.select(availableRates: SessionTopology.availableRates(self.desktops)) != nil
         }
+        try publication.require(preparationLease)
+        guard let selected = requestedRefreshRate.select(availableRates: SessionTopology.availableRates(desktops)) else {
+            throw SplitError("No common refresh rate is available for all Full and Split modes.")
+        }
+        refreshRate = selected
+        Diagnostics.record("session-refresh-rate-selected", ["requested_hz": requestedRefreshRate.rawValue,
+            "selected_hz": refreshRate.rawValue, "fallback": refreshRate != requestedRefreshRate,
+            "physical_output_verified": false])
         // Cold arrangement is separate from warm switching and reuses the proven identities.
-        try SessionTopology.configure(desktops, laptop: laptop, mode: .full,
+        try SessionTopology.configure(desktops, laptop: laptop, mode: .full, refreshRate: refreshRate,
                                       laptopOrigin: laptopOrigin, checkAttachment: {})
         // Source creation can replay a saved physical role. Detect that before
         // moving user windows or attempting output ownership; rollback removes
@@ -257,8 +281,9 @@ final class RetainedSessionBackend: SessionBackend {
             throw error
         }
         outputAcquired = true
-        if SessionTopology.observed(desktops, laptop: laptop) != .full {
-            try SessionTopology.configure(desktops, laptop: laptop, mode: .full, laptopOrigin: laptopOrigin) {
+        if SessionTopology.observed(desktops, laptop: laptop, refreshRate: refreshRate) != .full {
+            try SessionTopology.configure(desktops, laptop: laptop, mode: .full, refreshRate: refreshRate,
+                                          laptopOrigin: laptopOrigin) {
                 guard self.attachment.isBound(window: window, to: target) else {
                     throw SplitError("Native attachment was lost during initial arrangement.")
                 }
@@ -273,9 +298,9 @@ final class RetainedSessionBackend: SessionBackend {
         try positionCarrier()
         window.orderBack(nil)
         try ensureAttachment()
-        try await wait { SessionTopology.observed(self.desktops, laptop: laptop) == .full }
+        try await wait { SessionTopology.observed(self.desktops, laptop: laptop, refreshRate: self.refreshRate) == .full }
         try await publish(.full)
-        if let current = SessionTopology.layout(desktops, laptop: laptop) { arrangements.record(current) }
+        if let current = SessionTopology.layout(desktops, laptop: laptop, refreshRate: refreshRate) { arrangements.record(current) }
     }
 
     private func ensureAttachment() throws {
@@ -295,6 +320,12 @@ final class RetainedSessionBackend: SessionBackend {
         result["target_id"] = target as Any? ?? NSNull()
         result["retiring_display_ids"] = retiringDisplayIDs.sorted()
         result["destination_removed"] = destinationWasRemoved
+        result["requested_hz"] = requestedRefreshRate.rawValue
+        result["selected_hz"] = refreshRate.rawValue
+        result["refresh_rate_fallback"] = refreshRate != requestedRefreshRate
+        result["attachment_observation_timing"] = ["samples": attachmentSamples,
+            "mean_ms": attachmentSamples > 0 ? attachmentTotalSeconds * 1000 / Double(attachmentSamples) : 0,
+            "maximum_ms": attachmentMaximumSeconds * 1000]
         return result
     }
 
@@ -303,7 +334,7 @@ final class RetainedSessionBackend: SessionBackend {
         defer { RendererTrace.end("WindowPlacementBefore", interval) }
         guard let laptop else { throw SplitError("Missing MacBook identity.") }
         try ensureAttachment()
-        guard let current = SessionTopology.layout(desktops, laptop: laptop) else {
+        guard let current = SessionTopology.layout(desktops, laptop: laptop, refreshRate: refreshRate) else {
             throw SplitError("Cannot checkpoint an incomplete desktop arrangement.")
         }
         arrangements.acceptExternal(current)
@@ -327,15 +358,15 @@ final class RetainedSessionBackend: SessionBackend {
         defer { RendererTrace.end("TopologyTransition", interval) }
         guard let laptop else { throw SplitError("Missing MacBook identity.") }
         let placement = arrangements.target(mode)
-        try SessionTopology.configure(desktops, laptop: laptop, mode: mode,
+        try SessionTopology.configure(desktops, laptop: laptop, mode: mode, refreshRate: refreshRate,
                                       laptopOrigin: laptopOrigin, placement: placement,
                                       settleCarrier: reanchorAfterTopology,
                                       checkAttachment: ensureOutputOwnership)
         try await wait {
             try self.reanchorAfterTopology()
-            return SessionTopology.observed(self.desktops, laptop: laptop) == mode
+            return SessionTopology.observed(self.desktops, laptop: laptop, refreshRate: self.refreshRate) == mode
         }
-        guard let current = SessionTopology.layout(desktops, laptop: laptop) else {
+        guard let current = SessionTopology.layout(desktops, laptop: laptop, refreshRate: refreshRate) else {
             throw SplitError("Final source layout unavailable.")
         }
         arrangements.record(current)
@@ -410,10 +441,13 @@ final class RetainedSessionBackend: SessionBackend {
         let since = ProcessInfo.processInfo.systemUptime
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
         try publication.require(lease)
+        guard SessionTopology.observed(desktops, laptop: laptop ?? 0, refreshRate: refreshRate) == mode else {
+            throw SplitError("The source modes or refresh rates changed before capture.")
+        }
         let next = [SessionFeed(id: desktops[0].id, width: mode == .split ? 2560 : 3440,
-                                publication: publication, lease: lease)] +
+                                refreshRate: refreshRate, publication: publication, lease: lease)] +
             (mode == .split ? [SessionFeed(id: desktops[1].id, width: 880,
-                                         publication: publication, lease: lease)] : [])
+                                         refreshRate: refreshRate, publication: publication, lease: lease)] : [])
         pendingFeeds = next
         do {
             try await withThrowingTaskGroup(of: Void.self) { group in

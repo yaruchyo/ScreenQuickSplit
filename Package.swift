@@ -28,6 +28,8 @@ let package = Package(
                     path: "tests/ScreenQuickSplitAppTests", exclude: ["run_clt_tests.py"]),
         .testTarget(name: "SessionCoreTests", dependencies: ["SessionCore"],
                     path: "tests/SessionCoreTests", exclude: ["run_clt_tests.py"]),
+        .testTarget(name: "SessionRendererTests", dependencies: ["DQSComposeV1"],
+                    path: "tests/SessionRendererTests", exclude: ["run_clt_tests.py"]),
     ],
     swiftLanguageVersions: [.v5]
 )

@@ -28,3 +28,19 @@ Keep checks proportional to the change:
 Capture the build identity and result for each applicable gate. Fake backends,
 submitted frames and request/reply latency cannot establish physical panel acceptance.
 Do not transfer the hybrid app's pass status to the native refactor.
+
+## Read-only window inspection
+
+With the application and helper closed, launch the signed nested helper through
+LaunchServices with `--args --check-windows` (use `open -W -n -g` and an output file).
+It acquires the existing helper lock, requires existing Accessibility/Screen
+Recording grants, runs the same bounded inspection as Prepare and exits. It
+creates no virtual displays and moves no windows. Output includes success/failure,
+managed-window count on success and `output_mutations: 0`.
+
+Failures write `window-inspection-failed` to the existing bounded `helper.jsonl`:
+application/PID, attribute name, AX error code, attempt and remaining budget.
+Attribute values, window titles and captured contents are excluded. Finder may
+include AXScrollArea in AXWindows; classify by readable AXRole before requiring
+AXSubrole. Missing role or unreadable real-window attributes remain failures.
+The hardware-free renderer suite exercises this adapter boundary.

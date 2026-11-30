@@ -10,6 +10,7 @@ import SessionCore
 final class SessionFeed: NSObject, SCStreamOutput, SCStreamDelegate {
     let id: CGDirectDisplayID
     let width: Int
+    let refreshRate: SessionRefreshRate
     let layer = CALayer()
     private let ownership = StreamOwnership<SCStream>()
     private var stream: SCStream? { ownership.resource }
@@ -18,14 +19,26 @@ final class SessionFeed: NSObject, SCStreamOutput, SCStreamDelegate {
     private let publication: PublicationGate
     private let lease: PublicationGate.Lease
     private let firstFrame = FirstFrameSignal()
+    private var timing = CaptureTiming()
+    private var timingStarted = 0.0
+    // SCK displayTime is mach absolute time. Use the same clock for callbacks;
+    // these observations end at layer assignment, not physical scanout.
+    private static let secondsPerTick: Double = {
+        var info = mach_timebase_info_data_t()
+        mach_timebase_info(&info)
+        return Double(info.numer) / Double(info.denom) / 1_000_000_000
+    }()
+    private static func timestamp() -> Double { Double(mach_absolute_time()) * secondsPerTick }
     private(set) var frames = 0
     private(set) var lastFrame = 0.0
     private(set) var failed = false
     var onFailure: (() -> Void)?
     var ownsStream: Bool { stream != nil }
 
-    init(id: CGDirectDisplayID, width: Int, publication: PublicationGate, lease: PublicationGate.Lease) {
-        self.id = id; self.width = width; self.publication = publication; self.lease = lease
+    init(id: CGDirectDisplayID, width: Int, refreshRate: SessionRefreshRate,
+         publication: PublicationGate, lease: PublicationGate.Lease) {
+        self.id = id; self.width = width; self.refreshRate = refreshRate
+        self.publication = publication; self.lease = lease
         super.init()
         layer.contentsGravity = .resize
         layer.actions = ["contents": NSNull(), "bounds": NSNull(), "position": NSNull()]
@@ -41,7 +54,7 @@ final class SessionFeed: NSObject, SCStreamOutput, SCStreamDelegate {
         defer { RendererTrace.end("FirstCompleteFrame", interval) }
         let config = SCStreamConfiguration()
         config.width = width; config.height = 1440
-        config.minimumFrameInterval = CMTime(value: 1, timescale: 60)
+        config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(refreshRate.rawValue))
         config.queueDepth = 3; config.showsCursor = true; config.capturesAudio = false
         config.pixelFormat = kCVPixelFormatType_32BGRA
         let filter = SCContentFilter(display: display,
@@ -50,6 +63,7 @@ final class SessionFeed: NSObject, SCStreamOutput, SCStreamDelegate {
         try next.addStreamOutput(self, type: .screen, sampleHandlerQueue: .main)
         // Own before awaiting: failure/cancellation does not imply stop completed.
         try ownership.acquire(next); accepting = true
+        timingStarted = Self.timestamp()
         try await next.startCapture()
         try publication.require(lease)
         try await firstFrame.wait()
@@ -64,6 +78,7 @@ final class SessionFeed: NSObject, SCStreamOutput, SCStreamDelegate {
 
     func stop(preservingImage: Bool = false) async throws {
         accepting = false
+        reportTiming(at: Self.timestamp(), finishing: true)
         firstFrame.finish(.failure(CancellationError()))
         if stream != nil {
             let interval = RendererTrace.begin("StopCapture")
@@ -81,6 +96,7 @@ final class SessionFeed: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     private func consume(_ stream: SCStream, sample: CMSampleBuffer, type: SCStreamOutputType) {
+        let received = Self.timestamp()
         guard self.stream === stream,
               type == .screen, sample.isValid,
               let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false)
@@ -100,6 +116,8 @@ final class SessionFeed: NSObject, SCStreamOutput, SCStreamDelegate {
         case .idle:
             // Unchanged content is healthy. Do not invent an age-based watchdog
             // or satisfy first-frame readiness without a complete image.
+            timing.recordIdle()
+            reportTiming(at: received)
             return
         case .complete:
             break
@@ -122,9 +140,42 @@ final class SessionFeed: NSObject, SCStreamOutput, SCStreamDelegate {
         guard publication.permits(lease) else { return }
         retained = pixel
         layer.contents = surface
+        let submitted = Self.timestamp()
+        let displayed = (attachments.first?[.displayTime] as? NSNumber).map {
+            $0.doubleValue * Self.secondsPerTick
+        }
+        timing.recordFrame(displayedAt: displayed, receivedAt: received, submittedAt: submitted)
         frames += 1
         lastFrame = ProcessInfo.processInfo.systemUptime
         firstFrame.finish(.success(()))
+        reportTiming(at: submitted)
+    }
+
+    /// Aggregate at most once per five seconds per stream (plus its final partial
+    /// interval). Formatting/writes use the existing bounded diagnostics queue.
+    private func reportTiming(at now: Double, finishing: Bool = false) {
+        guard timingStarted > 0, now > timingStarted,
+              finishing || now - timingStarted >= 5 else { return }
+        if timing.completeFrames > 0 || timing.idleCallbacks > 0 {
+            let duration = now - timingStarted
+            Diagnostics.record("capture-timing", ["display_id": id, "configured_hz": refreshRate.rawValue,
+                "interval_seconds": duration, "complete_frames": timing.completeFrames,
+                "idle_callbacks": timing.idleCallbacks,
+                "complete_frames_per_second": Double(timing.completeFrames) / duration,
+                "source_timestamp_samples": timing.sourceTimestampSamples,
+                "source_to_layer_mean_ms": timing.sourceTimestampSamples > 0
+                    ? timing.sourceToLayerTotal * 1000 / Double(timing.sourceTimestampSamples) : NSNull(),
+                "source_to_layer_maximum_ms": timing.sourceTimestampSamples > 0
+                    ? timing.sourceToLayerMaximum * 1000 : NSNull(),
+                "callback_mean_ms": timing.completeFrames > 0
+                    ? timing.callbackTotal * 1000 / Double(timing.completeFrames) : NSNull(),
+                "callback_maximum_ms": timing.callbackMaximum * 1000,
+                "maximum_complete_callback_gap_ms": timing.maximumCallbackGap * 1000,
+                "includes_idle_time": true, "measurement_end": "layer-assignment",
+                "physical_output_verified": false])
+        }
+        timing = CaptureTiming()
+        timingStarted = finishing ? 0 : now
     }
 
     private func fail(_ error: Error) {

@@ -31,6 +31,21 @@ Historical research provenance is Git baseline `fcb6679`. Use `git show` when a
 specific mechanism needs provenance; the maintained handbook describes the product,
 not an experiment chronology.
 
+## Finder inspection correction and refresh-rate status
+
+On 2026-11-30, signed-helper read-only inspection reproduced Finder returning
+AX error -25212 (no value) for AXSubrole on an AXScrollArea in its AXWindows list.
+The adapter now checks AXRole before reading window-only attributes. Non-window
+elements are skipped; unreadable real windows still fail closed. A second signed
+probe passed with four managed windows and zero display mutations.
+
+Verification passed: 47 core, 5 renderer, 7 protocol, 20 app and 56 tooling tests;
+architecture/handbook checks, scoped Ruff and signed release build/installation.
+The corrected build was installed at `/Applications/ScreenQuickSplit.app` and
+launched. Subsequent status reports Split ready with no error; the helper selected
+120 Hz without fallback. Physical frame delivery and perceived responsiveness
+still require their own evidence.
+
 ## Measured hybrid baseline
 
 Installed version **0.3.0, build 3** occupies **81,744 KiB allocated** (`du`). Sixteen

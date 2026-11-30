@@ -22,6 +22,7 @@ def main():
         # CLT does not ship XCTest. These execute the same test methods with
         # checked assertions, without fetching or vendoring a testing framework.
         for runner in ("tests/SessionCoreTests/run_clt_tests.py",
+                       "tests/SessionRendererTests/run_clt_tests.py",
                        "tests/ScreenQuickSplitAppTests/run_clt_tests.py"):
             subprocess.run([sys.executable, "-B", str(ROOT / runner)], cwd=ROOT, check=True)
     else:

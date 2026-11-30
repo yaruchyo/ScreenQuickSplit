@@ -37,6 +37,8 @@ final class SessionDelegate: NSObject, NSApplicationDelegate {
                 guard let self, !self.maintenanceRunning else { return }
                 self.maintenanceRunning = true
                 defer { self.maintenanceRunning = false; self.scheduleHealth() }
+                let interval = RendererTrace.begin("Maintenance")
+                defer { RendererTrace.end("Maintenance", interval) }
                 await self.controller.maintenance()
             }
         }
@@ -45,6 +47,27 @@ final class SessionDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        if Array(CommandLine.arguments.dropFirst()) == ["--check-windows"] {
+            // Explicit read-only probe through the signed LaunchServices helper.
+            // Uses the same bounded AX path as Prepare, with no display mutations.
+            Task { @MainActor in
+                var result: [String: Any] = ["output_mutations": 0,
+                    "accessibility": AXIsProcessTrusted(), "screen_recording": CGPreflightScreenCaptureAccess()]
+                do {
+                    guard AXIsProcessTrusted(), CGPreflightScreenCaptureAccess() else {
+                        throw SplitError("Window inspection requires existing Accessibility and Screen Recording grants.")
+                    }
+                    result["window_count"] = try await WindowAccess.windows(in: onlineDisplays().map { CGDisplayBounds($0) }).count
+                    result["ok"] = true
+                } catch { result["ok"] = false; result["error"] = error.localizedDescription }
+                if let data = try? JSONSerialization.data(withJSONObject: result, options: [.sortedKeys]) {
+                    FileHandle.standardOutput.write(data + Data([10]))
+                }
+                await Diagnostics.flush()
+                NSApp.terminate(nil)
+            }
+            return
+        }
         CGDisplayRegisterReconfigurationCallback(sessionDisplayChanged,
             Unmanaged.passUnretained(self).toOpaque())
         backend.onFailure = { [weak self] in self?.controller.healthCheck(reason: "Source capture stopped.") }

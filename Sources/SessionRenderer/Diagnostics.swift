@@ -1,6 +1,6 @@
 import Foundation
 
-/// Local bounded diagnostics: stages, application names and geometry only.
+/// Local bounded diagnostics: stages, application names, geometry, timings and AX error metadata.
 /// Never stores window titles, captured pixels, keystrokes or document contents.
 enum Diagnostics {
     static let directory = FileManager.default.homeDirectoryForCurrentUser
@@ -17,6 +17,13 @@ enum Diagnostics {
         queue.async {
             defer { slots.signal() }
             write(event, fields, time: time)
+        }
+    }
+
+    /// Let an explicit read-only diagnostic finish its writes before process exit.
+    static func flush() async {
+        await withCheckedContinuation { continuation in
+            queue.async { continuation.resume() }
         }
     }
 

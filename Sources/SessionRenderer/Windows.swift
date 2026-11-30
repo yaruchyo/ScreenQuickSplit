@@ -46,6 +46,16 @@ private enum AXReadFailure: Error {
     case budget
 }
 
+/// AXWindows may contain non-window elements (Finder exposes an AXScrollArea).
+/// Classify the role first; only actual windows require a readable subrole.
+enum AXWindowClassification {
+    static func isManaged(readString: (String) throws -> String) throws -> Bool {
+        guard try readString(kAXRoleAttribute) == kAXWindowRole else { return false }
+        let subrole = try readString(kAXSubroleAttribute)
+        return subrole == kAXStandardWindowSubrole || subrole == kAXDialogSubrole
+    }
+}
+
 /// The lock protects cancellation only. Budget accounting and AX state are used
 /// exclusively by the queue. Cancellation waits for the bounded in-flight call
 /// to finish before resuming: a rollback must not race a late setter.
@@ -55,6 +65,7 @@ private final class AXOperation: @unchecked Sendable {
     let deadline: Double
     var budget: WindowOperationBudget
     var callCeiling = 0.15 // Queue-confined; only unresolved retries increase it.
+    var lastReadAttribute: String? // Queue-confined diagnostic context; never attribute values.
 
     init(duration: Double, calls: Int) {
         budget = WindowOperationBudget(start: ProcessInfo.processInfo.systemUptime,
@@ -122,6 +133,7 @@ private final class AXWindowExecutor: @unchecked Sendable {
     private func read(_ element: AXUIElement, _ key: String, operation: AXOperation,
                       until deadline: Double? = nil) throws -> CFTypeRef {
         dispatchPrecondition(condition: .onQueue(queue))
+        operation.lastReadAttribute = key
         let timeout = try operation.timeout(until: deadline)
         guard AXUIElementSetMessagingTimeout(element, timeout) == .success else { throw AXReadFailure.malformed }
         var value: CFTypeRef?
@@ -149,6 +161,27 @@ private final class AXWindowExecutor: @unchecked Sendable {
 
     func inspect(_ app: AXApplicationSnapshot, regions: [CGRect], attempt: Int,
                  operation: AXOperation) throws -> [ManagedWindow] {
+        operation.lastReadAttribute = nil
+        do { return try inspectWindows(app, regions: regions, attempt: attempt, operation: operation) }
+        catch is CancellationError { throw CancellationError() }
+        catch {
+            var fields: [String: Any] = ["application": app.name, "pid": app.pid,
+                "attribute": operation.lastReadAttribute as Any? ?? NSNull(),
+                "attempt": attempt, "calls": operation.budget.calls,
+                "remaining_ms": max(0, operation.deadline - ProcessInfo.processInfo.systemUptime) * 1000]
+            switch error {
+            case AXReadFailure.response(let code): fields["ax_error"] = code.rawValue
+            case AXReadFailure.malformed: fields["failure"] = "malformed-response-or-timeout-setup"
+            case AXReadFailure.budget: fields["failure"] = "operation-budget-exhausted"
+            default: fields["failure"] = "unexpected-inspection-error"
+            }
+            Diagnostics.record("window-inspection-failed", fields)
+            throw error
+        }
+    }
+
+    private func inspectWindows(_ app: AXApplicationSnapshot, regions: [CGRect], attempt: Int,
+                 operation: AXOperation) throws -> [ManagedWindow] {
         operation.callCeiling = min(0.45, 0.15 * Double(attempt))
         let deadline = min(operation.deadline, ProcessInfo.processInfo.systemUptime + 0.8)
         let application = AXUIElementCreateApplication(app.pid)
@@ -160,10 +193,13 @@ private final class AXWindowExecutor: @unchecked Sendable {
         guard !list.isEmpty else { throw AXReadFailure.response(.cannotComplete) }
         var found: [ManagedWindow] = []
         for element in list {
-            guard let subrole = try read(element, kAXSubroleAttribute, operation: operation, until: deadline) as? String else {
-                throw AXReadFailure.malformed
+            let managed = try AXWindowClassification.isManaged { key in
+                guard let value = try read(element, key, operation: operation, until: deadline) as? String else {
+                    throw AXReadFailure.malformed
+                }
+                return value
             }
-            guard subrole == kAXStandardWindowSubrole || subrole == kAXDialogSubrole else { continue }
+            guard managed else { continue }
             guard let minimized = try read(element, kAXMinimizedAttribute, operation: operation, until: deadline) as? Bool else {
                 throw AXReadFailure.malformed
             }

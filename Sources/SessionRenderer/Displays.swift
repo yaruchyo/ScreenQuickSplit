@@ -116,7 +116,8 @@ final class VirtualDesktop {
         }
     }
 
-    init(index: Int, supportsFullWidth: Bool = false, identityOffset: UInt32 = 0) throws {
+    init(index: Int, supportsFullWidth: Bool = false, identityOffset: UInt32 = 0,
+         refreshRate: SessionRefreshRate) throws {
         width = Geometry.widths[index]
         name = index == 0 ? "ScreenQuickSplit Presentation" : "ScreenQuickSplit Private"
         let descriptor = CGVirtualDisplayDescriptor()
@@ -134,11 +135,29 @@ final class VirtualDesktop {
         display = created
         let settings = CGVirtualDisplaySettings()
         settings.hiDPI = 0
-        settings.modes = [CGVirtualDisplayMode(width: UInt32(width), height: 1440, refreshRate: 60)]
-        if supportsFullWidth {
-            settings.modes.append(CGVirtualDisplayMode(width: 3440, height: 1440, refreshRate: 60))
+        let widths = supportsFullWidth ? [width, 3440] : [width]
+        // The private declaration imports modes as [Any]; explicitly flatten the
+        // typed list rather than selecting Swift's optional flatMap overload.
+        let modes: [CGVirtualDisplayMode] = refreshRate.candidates.flatMap { rate -> [CGVirtualDisplayMode] in
+            widths.map { CGVirtualDisplayMode(width: UInt32($0), height: 1440,
+                                             refreshRate: Double(rate.rawValue)) }
         }
-        guard display.apply(settings) else { throw SplitError("macOS rejected the virtual display mode.") }
+        settings.modes = modes
+        if display.apply(settings) { return }
+        // Retry only mode registration, on the same owned object, before attach
+        // or window placement. Other preparation failures use normal rollback.
+        if refreshRate == .hz120 {
+            settings.modes = widths.map {
+                CGVirtualDisplayMode(width: UInt32($0), height: 1440, refreshRate: 60)
+            }
+            if display.apply(settings) {
+                Diagnostics.record("virtual-refresh-rate-fallback", ["display_id": id,
+                    "requested_hz": refreshRate.rawValue, "registered_hz": 60,
+                    "reason": "macOS rejected the high-refresh mode list"])
+                return
+            }
+        }
+        throw SplitError("macOS rejected the virtual display mode.")
     }
 
 }
