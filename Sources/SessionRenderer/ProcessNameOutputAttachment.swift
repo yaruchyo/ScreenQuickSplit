@@ -2,17 +2,17 @@ import AppKit
 import SessionCore
 import OutputBridge
 
-/// Opt-in implementation of the physically demonstrated legacy route.
+/// Build-pinned implementation of the process-name output route.
 /// Name matching is constrained by process/window inventory; no server-issued
 /// exact-window token or physical-output confirmation is claimed.
 @MainActor
-final class LegacyNativeAttachment: NativeOutputAttachment {
+final class ProcessNameOutputAttachment: NativeOutputAttachment {
     let preflight: [String: Any]
-    private var state = LegacyAttachmentState()
+    private var state = OutputAttachmentState()
     private weak var carrier: NSWindow?
     private var attachPreflight: [String: Any] = [:]
 
-    init() { preflight = DQSLegacyPreflight() as? [String: Any] ?? [:] }
+    init() { preflight = ScreenQuickSplitOutputPreflight() as? [String: Any] ?? [:] }
     var available: Bool { preflight["available"] as? Bool == true }
     var cleanupPending: Bool { state.cleanupPending }
     let restoreNativeOnSwitchFailure = true
@@ -23,7 +23,7 @@ final class LegacyNativeAttachment: NativeOutputAttachment {
             return AttachmentSnapshot(identity: nil, bound: false, detail:
                 ["cleanup_pending": state.cleanupPending, "last_attach_preflight": attachPreflight])
         }
-        var result = DQSLegacyObserve(identity.display, identity.serial, identity.window) as? [String: Any] ?? [:]
+        var result = ScreenQuickSplitOutputObserve(identity.display, identity.serial, identity.window) as? [String: Any] ?? [:]
         result["cleanup_pending"] = state.cleanupPending
         result["window_visible"] = carrier?.isVisible ?? false
         let bound = state.isBound(observation(identity, raw: result))
@@ -31,17 +31,17 @@ final class LegacyNativeAttachment: NativeOutputAttachment {
         return AttachmentSnapshot(identity: identity, bound: bound, detail: result)
     }
 
-    private func observation(_ identity: LegacyBindingIdentity) -> LegacyBindingObservation {
-        let raw = DQSLegacyObserve(identity.display, identity.serial, identity.window) as? [String: Any] ?? [:]
+    private func observation(_ identity: OutputBindingIdentity) -> OutputBindingObservation {
+        let raw = ScreenQuickSplitOutputObserve(identity.display, identity.serial, identity.window) as? [String: Any] ?? [:]
         return observation(identity, raw: raw)
     }
 
-    private func observation(_ identity: LegacyBindingIdentity, raw: [String: Any]) -> LegacyBindingObservation {
+    private func observation(_ identity: OutputBindingIdentity, raw: [String: Any]) -> OutputBindingObservation {
         let ownWindow = carrier.map { expected in
             expected.windowNumber == Int(identity.window) && expected.isVisible &&
                 NSApp.windows.filter({ $0.isVisible }).allSatisfy { $0 === expected }
         } ?? false
-        return LegacyBindingObservation(
+        return OutputBindingObservation(
             identityMatches: raw["known"] as? Bool == true && raw["identity_matches"] as? Bool == true,
             sourceIsExclusive: ownWindow && raw["source_exclusive"] as? Bool == true,
             independent: raw["independent"] as? Bool,
@@ -52,22 +52,22 @@ final class LegacyNativeAttachment: NativeOutputAttachment {
     func attach(window: NSWindow, to display: CGDirectDisplayID) async throws {
         let interval = RendererTrace.begin("AttachOutput")
         defer { RendererTrace.end("AttachOutput", interval) }
-        guard available else { throw SplitError(preflight["error"] as? String ?? "Legacy ABI unavailable.") }
-        let identity = LegacyBindingIdentity(display: display, serial: CGDisplaySerialNumber(display),
+        guard available else { throw SplitError(preflight["error"] as? String ?? "Output ABI unavailable.") }
+        let identity = OutputBindingIdentity(display: display, serial: CGDisplaySerialNumber(display),
                                              window: UInt32(window.windowNumber), pid: getpid())
         carrier = window
         guard CGDisplayBounds(display).size == CGSize(width: 3440, height: 1440),
               window.convertToBacking(window.contentView?.bounds ?? .zero).size ==
                 CGSize(width: 3440, height: 1440) else {
-            throw SplitError("Legacy attach requires one exclusive carrier and the full-width extended TV-role Dell.")
+            throw SplitError("Output attachment requires one exclusive carrier and the full-width extended TV-role Dell.")
         }
         // An earlier release can precede WindowServer/MonitorPanel's inventory
         // refresh. Wait for the exact precondition without claiming success from a
         // stale false/unknown getter or invoking any role/binding setter yet.
-        let preflightFailure = "Legacy attach preflight failed: the Dell must be extended and " +
+        let preflightFailure = "Output attachment preflight failed: the Dell must be extended and " +
             "the renderer must own exactly one eligible carrier window."
         try await wait(failure: preflightFailure) {
-            let raw = DQSLegacyObserve(display, identity.serial, identity.window) as? [String: Any] ?? [:]
+            let raw = ScreenQuickSplitOutputObserve(display, identity.serial, identity.window) as? [String: Any] ?? [:]
             let before = self.observation(identity, raw: raw)
             self.attachPreflight = raw
             self.attachPreflight["window_visible"] = window.isVisible
@@ -75,7 +75,7 @@ final class LegacyNativeAttachment: NativeOutputAttachment {
         }
         try state.begin(identity)
         state.attemptingRole()
-        guard DQSLegacySetIndependent(display, true) == 0 else {
+        guard ScreenQuickSplitOutputSetIndependent(display, true) == 0 else {
             throw SplitError("Independent-output transaction failed; release is required.")
         }
         try await wait {
@@ -86,10 +86,10 @@ final class LegacyNativeAttachment: NativeOutputAttachment {
             throw SplitError("Renderer source set changed before binding; release is required.")
         }
         state.attemptingName()
-        guard DQSLegacySelectOwnProcess(display, true) else { throw SplitError("No legacy connection.") }
+        guard ScreenQuickSplitOutputSelectOwnProcess(display, true) else { throw SplitError("No output connection.") }
         state.attemptingPresentation()
-        guard DQSLegacySetPresentation(display, true) == 0 else {
-            throw SplitError("Legacy enable failed; cleanup remains pending.")
+        guard ScreenQuickSplitOutputSetPresentation(display, true) == 0 else {
+            throw SplitError("Output enable failed; cleanup remains pending.")
         }
         try await wait { self.observation(identity).bound }
         try state.confirmAttach(observation(identity))
@@ -111,17 +111,17 @@ final class LegacyNativeAttachment: NativeOutputAttachment {
         }
         // Do not require a healthy source set for cleanup of the owned destination.
         if state.presentationMayBeChanged {
-            let status = DQSLegacySetPresentation(display, false)
-            guard status == 0 else { throw SplitError("Legacy disable failed; retry release.") }
+            let status = ScreenQuickSplitOutputSetPresentation(display, false)
+            guard status == 0 else { throw SplitError("Output disable failed; retry release.") }
             try await wait { self.observation(identity).presentation == false }
             try state.presentationDisabled(status: status, readback: observation(identity).presentation)
         }
         if state.nameMayBeChanged {
-            guard DQSLegacySelectOwnProcess(display, false) else { throw SplitError("Cannot clear legacy source.") }
+            guard ScreenQuickSplitOutputSelectOwnProcess(display, false) else { throw SplitError("Cannot clear output source.") }
             state.nameCleared()
         }
         if state.roleMayBeChanged {
-            let status = DQSLegacySetIndependent(display, false)
+            let status = ScreenQuickSplitOutputSetIndependent(display, false)
             guard status == 0 else { throw SplitError("Extended-role restore failed; retry release.") }
             try await wait { self.observation(identity).restored }
             try state.roleRestored(status: status, observed: observation(identity))
@@ -141,7 +141,7 @@ final class LegacyNativeAttachment: NativeOutputAttachment {
         // Control Center already ended our output role. Clear only the old source
         // selector; do not set the display's presentation, mirror or extended role.
         if state.nameMayBeChanged {
-            guard DQSLegacySelectOwnProcess(display, false) else {
+            guard ScreenQuickSplitOutputSelectOwnProcess(display, false) else {
                 throw SplitError("Cannot clear the old output source; retry Release.")
             }
             state.nameCleared()
@@ -157,7 +157,7 @@ final class LegacyNativeAttachment: NativeOutputAttachment {
         carrier = nil
     }
 
-    private func wait(failure: String = "Legacy output readback did not settle; cleanup remains pending.",
+    private func wait(failure: String = "Output readback did not settle; cleanup remains pending.",
                       _ check: () -> Bool) async throws {
         let deadline = ProcessInfo.processInfo.systemUptime + 4
         repeat {

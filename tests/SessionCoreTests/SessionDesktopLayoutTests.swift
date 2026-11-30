@@ -3,6 +3,21 @@ import CoreGraphics
 @testable import SessionCore
 
 final class SessionDesktopLayoutTests: XCTestCase {
+    func testOnlyShrinkingMovingOrDisappearingDesktopsRequireWindowRelocation() {
+        let split = SessionDesktopLayout(mode: .split,
+            presentation: CGRect(x: 0, y: 0, width: 2560, height: 1440),
+            privateDesktop: CGRect(x: 2560, y: 0, width: 880, height: 1440),
+            laptop: CGRect(x: -1512, y: 0, width: 1512, height: 982), primary: .presentation)
+        let full = split.converted(to: .full)
+        XCTAssertFalse(split.requiresWindowRelocation(.laptop, to: full))
+        XCTAssertFalse(split.requiresWindowRelocation(.presentation, to: full))
+        XCTAssertTrue(split.requiresWindowRelocation(.privateDesktop, to: full))
+        XCTAssertTrue(full.requiresWindowRelocation(.presentation, to: split))
+        var moved = full
+        moved.laptop.origin.y += 100
+        XCTAssertTrue(split.requiresWindowRelocation(.laptop, to: moved))
+    }
+
     let initial = SessionDesktopLayout(mode: .split,
         presentation: CGRect(x: 0, y: 0, width: 2560, height: 1440),
         privateDesktop: CGRect(x: 2560, y: 0, width: 880, height: 1440),

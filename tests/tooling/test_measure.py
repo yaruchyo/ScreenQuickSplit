@@ -17,7 +17,7 @@ def test_bundle_scoped_processes_include_helper_and_explicit_pid(tmp_path, monke
     output = (
         f"100 1 1024 0:02.00 {bundle}/Contents/MacOS/ScreenQuickSplit\n"
         f"101 1 2048 0:01.00 {bundle}/Contents/Helpers/"
-        "DQSComposeV1.app/Contents/MacOS/DQSComposeV1\n"
+        "Screen Quick Split Helper.app/Contents/MacOS/ScreenQuickSplitHelper\n"
         "102 1 4096 0:03.00 /other/ScreenQuickSplit\n"
         "103 1 4096 0:03.00 /old/python\n"
     )

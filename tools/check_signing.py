@@ -48,7 +48,7 @@ def main() -> None:
         (bundle / "Contents/Info.plist").write_bytes(
             plistlib.dumps(
                 {
-                    "CFBundleIdentifier": "local.dellquicksplit.signing-probe",
+                    "CFBundleIdentifier": "local.screenquicksplit.signing-probe",
                     "CFBundleExecutable": binary.name,
                     "CFBundlePackageType": "APPL",
                     "CFBundleVersion": str(version),
@@ -77,7 +77,7 @@ def main() -> None:
             ],
             check=True,
         )
-    wrong = first["requirement"].replace("local.dellquicksplit.signing-probe", "local.other-app")
+    wrong = first["requirement"].replace("local.screenquicksplit.signing-probe", "local.other-app")
     mismatch = subprocess.run(
         [
             "/usr/bin/codesign",

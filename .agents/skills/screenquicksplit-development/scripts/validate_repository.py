@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate the active handbook without importing app code or writing files."""
+"""Validate skill navigation without importing app code or writing files."""
 
 import re
 import sys
@@ -8,22 +8,13 @@ from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[4]
 SKILLS = ROOT / ".agents" / "skills"
-EXPECTED = {
+TOP_LEVEL = {
     "screenquicksplit-architecture",
     "screenquicksplit-context",
     "screenquicksplit-development",
     "screenquicksplit-macos",
 }
-HISTORICAL = {
-    "dell-firmware-analysis",
-    "dell-monitor-controls",
-    "dellquicksplit-context",
-    "display-diagnostics-and-recovery",
-    "implementation-and-validation",
-    "macos-display-internals",
-    "native-output-attachment",
-    "research_notes",
-}
+EXPECTED = TOP_LEVEL | {"screenquicksplit-mail-colorsync"}
 INLINE_LINK = re.compile(r"!?\[[^\]\n]*\]\(\s*(<[^>]+>|[^\s)]+)(?:\s+[^)]*)?\)")
 REFERENCE_LINK = re.compile(r"^\s{0,3}\[[^\]]+\]:\s*(<[^>]+>|\S+)", re.MULTILINE)
 
@@ -70,7 +61,7 @@ def validate() -> list[str]:
     agents = ROOT / "AGENTS.md"
     if agents.is_file():
         instructions = agents.read_text(encoding="utf-8")
-        for name in sorted(EXPECTED):
+        for name in sorted(TOP_LEVEL):
             if f".agents/skills/{name}/SKILL.md" not in instructions:
                 errors.append(f"AGENTS.md: missing skill route {name}")
 
@@ -92,7 +83,7 @@ def validate() -> list[str]:
         if fields.get("name") != name or not fields.get("description"):
             errors.append(f"{name}: frontmatter requires matching name and nonempty description")
 
-    documents = [ROOT / "AGENTS.md", *sorted(SKILLS.rglob("*.md"))]
+    documents = [ROOT / "AGENTS.md", ROOT / "OpenQuestions.md", *sorted(SKILLS.rglob("*.md"))]
     for document in documents:
         if not document.is_file():
             errors.append(f"missing document: {document.relative_to(ROOT)}")
@@ -107,9 +98,6 @@ def validate() -> list[str]:
                 if parsed.scheme or parsed.netloc:
                     continue
                 relative = unquote(parsed.path)
-                if HISTORICAL.intersection(Path(relative).parts):
-                    errors.append(f"{label}: historical active link: {target}")
-                    continue
                 resolved = (document.parent / relative).resolve() if relative else document
                 if not resolved.is_relative_to(ROOT):
                     errors.append(f"{label}: local link escapes repository: {target}")
@@ -129,7 +117,7 @@ def main() -> int:
             print(error, file=sys.stderr)
         return 1
     references = sum(1 for path in SKILLS.glob("*/references/**/*.md") if path.is_file())
-    print(f"Handbook valid: {len(EXPECTED)} skills, {references} references; local links checked.")
+    print(f"Skill navigation valid: {len(EXPECTED)} skills, {references} references.")
     return 0
 
 

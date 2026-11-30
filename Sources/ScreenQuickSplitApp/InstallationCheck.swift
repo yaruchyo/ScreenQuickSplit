@@ -52,7 +52,7 @@ final class InstallationCheck {
         if !observedExit { client.closeInput() }
         var result = Self.baseResult()
         result["helper"] = helper.path
-        result["helper_exists"] = FileManager.default.fileExists(atPath: helper.appendingPathComponent("Contents/MacOS/DQSComposeV1").path)
+        result["helper_exists"] = FileManager.default.fileExists(atPath: helper.appendingPathComponent("Contents/MacOS/\(ProductIdentity.helperName)").path)
         if let status, let data = try? JSONEncoder().encode(status),
            let json = try? JSONSerialization.jsonObject(with: data) { result["status"] = json }
         result["quit_confirmed"] = quitConfirmed
@@ -70,7 +70,7 @@ final class InstallationCheck {
     }
     private static func baseResult() -> [String: Any] {
         ["application": ProductIdentity.name, "version": ProductIdentity.version, "build": ProductIdentity.build,
-         "backend": "legacy-session", "runtime": "native-swift-appkit", "executable": CommandLine.arguments[0],
+         "backend": "native-session", "runtime": "native-swift-appkit", "executable": CommandLine.arguments[0],
          "status": NSNull(), "quit_confirmed": false, "renderer_exit_observed": false,
          "display_preparation_requested": false, "errors": []]
     }

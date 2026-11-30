@@ -28,7 +28,7 @@ public struct SessionObservation {
 public struct SessionOutputOwnershipLost: LocalizedError {
     public init() {}
     public var errorDescription: String? {
-        "The Dell output connection changed outside ScreenQuickSplit. Composition has stopped."
+        "The Dell output connection changed outside Screen Quick Split. Composition has stopped."
     }
 }
 
@@ -49,6 +49,8 @@ public protocol SessionBackend: AnyObject {
     func reconcileExternalArrangement() throws -> Bool
     func observe() -> SessionObservation
     func prepare() async throws
+    /// Read-only planning. Must not alter windows, topology or capture publication.
+    func inspectBefore(_ mode: WorkspaceMode) async throws
     func placeBefore(_ mode: WorkspaceMode) async throws
     func freeze() async throws
     func configure(_ mode: WorkspaceMode) async throws
@@ -58,6 +60,7 @@ public protocol SessionBackend: AnyObject {
     func startInputObservation()
     func sampleInput()
     func finishInputObservation() -> [String: Any]
+    var windowWarning: String? { get }
 }
 
 public extension SessionBackend {
@@ -67,6 +70,7 @@ public extension SessionBackend {
     func reconcileExternalArrangement() throws -> Bool { true }
     func beginObservationDecision() {}
     func endObservationDecision() {}
+    var windowWarning: String? { nil }
 }
 
 @MainActor
@@ -243,6 +247,12 @@ public final class SessionController {
             stage = "ready"
         } catch {
             let failure = error.localizedDescription
+            if !backend.observe().resources {
+                backend.invalidatePublication()
+                phase = .idle; mode = nil; stage = "preparation-declined"
+                fault = failure
+                throw error
+            }
             invalidate(failure)
             // Preparation can have created sources and moved windows before the
             // output provider fails. Roll back under the same operation lock.
@@ -264,7 +274,7 @@ public final class SessionController {
     public func switchMode(_ desired: WorkspaceMode, receivedAt: Double? = nil) async throws {
         guard !busy else { throw SplitError("A native session operation is already in progress.") }
         healthCheck()
-        guard ready else { throw SplitError(fault ?? "A verified native session is required.") }
+        guard ready, let previousMode = mode else { throw SplitError(fault ?? "A verified native session is required.") }
         let start = receivedAt ?? now()
         timing = nil
         if desired == mode {
@@ -277,7 +287,8 @@ public final class SessionController {
         phase = .switching
         fault = nil
         let token = generation
-        backend.beginPublication()
+        enum Progress { case inspection, windowChanges, displayChanges }
+        var progress = Progress.inspection
         var marks: [[String: Any]] = []
         backend.startInputObservation()
         defer { busy = false }
@@ -288,12 +299,20 @@ public final class SessionController {
         }
         do {
             try check(token)
+            mark("inspecting-windows")
+            try await backend.inspectBefore(desired)
+            try check(token)
+            progress = .windowChanges // Set before the first possible AX setter.
             mark("placing-before-topology")
             try await backend.placeBefore(desired)
             try check(token)
+            progress = .displayChanges
             mark("freezing-carrier")
             try await backend.freeze()
             try check(token)
+            // Old streams keep their lease throughout read-only inspection. Only
+            // rotate publication after they are frozen and retirement is known.
+            backend.beginPublication()
             mark("configuring-retained-displays")
             try await backend.configure(desired)
             try check(token)
@@ -320,12 +339,26 @@ public final class SessionController {
             stage = "ready"
         } catch {
             let failedStage = stage
-            invalidate(error.localizedDescription)
             timing = ["requested_mode": desired.rawValue, "success": false,
                       "failed_stage": failedStage, "helper_total_ms": (now() - start) * 1000,
                       "stages": marks, "input_observation": backend.finishInputObservation(),
-                      "physical_output_verified": false]
-            // Legacy capture is deliberately frozen before a topology transition.
+                       "physical_output_verified": false]
+            if progress == .inspection, token == generation, phase == .switching {
+                var canPreserve = false
+                do {
+                    try backend.checkOutputOwnership()
+                    let observed = backend.observe()
+                    canPreserve = sameSession(observed) && observed.ready(for: previousMode)
+                } catch { /* Lost output still requires recovery. */ }
+                if canPreserve {
+                    phase = .ready; mode = previousMode; stage = "switch-declined"
+                    fault = "\(error.localizedDescription) Kept the current \(previousMode.rawValue) workspace."
+                    timing?["session_preserved"] = true
+                    throw error
+                }
+            }
+            invalidate(error.localizedDescription)
+            // Capture is deliberately frozen before a topology transition.
             // Preserve its failure evidence, then use the verified release path to
             // recover the physical desktop instead of leaving a stale panel image.
             if backend.restoreNativeOnSwitchFailure {
@@ -401,6 +434,6 @@ public final class SessionController {
                 "fault": fault as Any? ?? NSNull(),
                 "switch_timing": timing as Any? ?? NSNull(),
                 "physical_output_verified": false,
-                "message": fault ?? (verified ? "Native session ready." : "Native attachment is not established.")]
+                "message": fault ?? (verified ? backend.windowWarning ?? "Native session ready." : "Native attachment is not established.")]
     }
 }

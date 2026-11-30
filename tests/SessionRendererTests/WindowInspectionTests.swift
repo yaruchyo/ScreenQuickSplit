@@ -1,6 +1,6 @@
 import XCTest
 import ApplicationServices
-@testable import DQSComposeV1
+@testable import ScreenQuickSplitHelper
 
 final class WindowInspectionTests: XCTestCase {
     private enum Failure: Error { case noValue, cannotComplete }

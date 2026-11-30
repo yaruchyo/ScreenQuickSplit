@@ -20,9 +20,8 @@
         try tests.testQuitWhileRendererRestartAwaitsExitDoesNotLaunchReplacement()
         try tests.testInstallationCheckIsStatusThenQuitAndReportsExit()
         try tests.testExistingSettingsAndInstanceLockRemainCompatible()
-        tests.testLaunchServicesArgumentsRetainHelperIdentityAndPipeDirections()
         try tests.testFIFOReaderCorrelatesFragmentedRepliesBeforeObservedExit()
-        print("ScreenQuickSplitApp: 20 hardware-free tests passed")
+        print("ScreenQuickSplitApp: 19 hardware-free tests passed")
     }
 }
 #endif

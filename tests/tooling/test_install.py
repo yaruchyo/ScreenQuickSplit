@@ -1,4 +1,5 @@
 import shutil
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
@@ -8,96 +9,83 @@ from tools import bundles, install
 
 @pytest.fixture
 def installation(tmp_path, monkeypatch):
-    source = tmp_path / "dist/ScreenQuickSplit.app"
+    source = tmp_path / "dist" / bundles.APP_BUNDLE_NAME
     source.mkdir(parents=True)
     (source / "identity").write_text("new")
     directory = tmp_path / "Applications"
-    destination = directory / "ScreenQuickSplit.app"
+    destination = directory / bundles.APP_BUNDLE_NAME
     destination.mkdir(parents=True)
     (destination / "identity").write_text("old")
-    (destination / "precious-original").write_bytes(b"old bundle contents")
-    validate = Mock(return_value={})
+    validate = Mock()
     signer = Mock()
-    verify = Mock()
     idle = Mock()
     monkeypatch.setattr(install, "validate_bundle", validate)
     monkeypatch.setattr(install, "resolve_signing_identity", lambda: signer)
-    monkeypatch.setattr(
-        install, "requirements", lambda _: ("outer certificate", "helper certificate")
-    )
-    monkeypatch.setattr(install, "verify_identity", verify)
     monkeypatch.setattr(install, "require_application_idle", idle)
-    return source, directory, destination, validate, signer, verify, idle
+    monkeypatch.setattr(install, "copy_bundle", shutil.copytree)
+    monkeypatch.setattr(install, "register_installation", Mock())
+    monkeypatch.setattr(install, "unregister_installation", Mock())
+    return source, directory, destination, validate, signer, idle
 
 
-def test_staged_install_retains_original_backup(installation):
-    source, directory, destination, validate, signer, verify, idle = installation
+def test_install_replaces_old_bundle_without_discoverable_backup(installation):
+    source, directory, destination, *_ = installation
     assert install.install(source, directory) == destination
     assert (destination / "identity").read_text() == "new"
-    backups = list(directory.glob(".ScreenQuickSplit-previous-*.app"))
-    assert len(backups) == 1
-    assert (backups[0] / "precious-original").read_bytes() == b"old bundle contents"
-    assert (backups[0] / "identity").read_text() == "old"
-    assert validate.call_args_list[0].args == (source,)
-    assert any(call.kwargs == {"allow_previous": True} for call in validate.call_args_list)
-    assert signer.verify.call_count == 2
-    assert signer.verify.call_args_list[1].args == (bundles.helper_path(source),)
-    assert verify.call_count >= 4
-    assert idle.call_count == 2
-
-
-def test_post_replacement_failure_restores_untouched_old_bundle(installation):
-    source, directory, destination, validate, _, _, _ = installation
-
-    def check(bundle, **kwargs):
-        if bundle == destination and (bundle / "identity").read_text() == "new":
-            raise RuntimeError("simulated final verification failure")
-        return {}
-
-    validate.side_effect = check
-    with pytest.raises(RuntimeError, match="simulated final"):
-        install.install(source, directory)
-    assert (destination / "identity").read_text() == "old"
-    assert (destination / "precious-original").read_bytes() == b"old bundle contents"
     assert list(directory.iterdir()) == [destination]
 
 
-def test_staged_verification_failure_never_moves_original(installation):
-    source, directory, destination, validate, _, _, _ = installation
+@pytest.mark.parametrize("stage", ["source", "staged", "installed", "registration"])
+def test_failure_preserves_original(installation, stage):
+    source, directory, destination, validate, *_ = installation
 
-    def check(bundle, **kwargs):
-        if bundle not in (source, destination):
-            raise RuntimeError("staged invalid")
-        return {}
+    def check(bundle):
+        failed = ((stage == "source" and bundle == source) or
+                  (stage == "staged" and bundle not in (source, destination)) or
+                  (stage == "installed" and bundle == destination and
+                   (bundle / "identity").read_text() == "new"))
+        if failed:
+            raise RuntimeError("verification failed")
 
     validate.side_effect = check
-    with pytest.raises(RuntimeError, match="staged invalid"):
-        install.install(source, directory)
-    assert (destination / "precious-original").read_bytes() == b"old bundle contents"
-    assert list(directory.iterdir()) == [destination]
-
-
-def test_identity_mismatch_never_moves_original(installation):
-    source, directory, destination, _, _, verify, _ = installation
-    verify.side_effect = RuntimeError("certificate mismatch")
-    with pytest.raises(RuntimeError, match="certificate mismatch"):
+    if stage == "registration":
+        install.register_installation.side_effect = [RuntimeError("registration failed"), None]
+    with pytest.raises(RuntimeError, match="failed"):
         install.install(source, directory)
     assert (destination / "identity").read_text() == "old"
     assert list(directory.iterdir()) == [destination]
 
 
-def test_running_process_after_staging_never_moves_original(installation):
-    source, directory, destination, _, _, _, idle = installation
+def test_running_helper_after_staging_preserves_original(installation):
+    source, directory, destination, _, _, idle = installation
     idle.side_effect = [None, RuntimeError("helper started")]
     with pytest.raises(RuntimeError, match="helper started"):
         install.install(source, directory)
     assert (destination / "identity").read_text() == "old"
 
 
-def test_symlink_destination_refused_before_validation(installation, tmp_path):
-    source, directory, destination, validate, _, _, _ = installation
+def test_failed_restoration_retains_original_bytes(installation, monkeypatch):
+    source, directory, _, *_ = installation
+    rename = Path.rename
+
+    def fail_restore(path, target):
+        if path.name == "rollback.app":
+            raise OSError("restore refused")
+        return rename(path, target)
+
+    install.register_installation.side_effect = RuntimeError("registration failed")
+    monkeypatch.setattr(Path, "rename", fail_restore)
+    with pytest.raises(OSError, match="restore refused"):
+        install.install(source, directory)
+    retained = list(directory.glob(".screenquicksplit-install-*/rollback.app"))
+    assert len(retained) == 1
+    assert (retained[0] / "identity").read_text() == "old"
+
+
+def test_symlink_destination_refused(installation, tmp_path):
+    source, directory, destination, validate, *_ = installation
     outside = tmp_path / "outside.app"
-    shutil.move(destination, outside)
+    destination.rename(outside)
     destination.symlink_to(outside, target_is_directory=True)
     with pytest.raises(RuntimeError, match="symlink"):
         install.install(source, directory)

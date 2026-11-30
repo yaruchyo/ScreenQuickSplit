@@ -18,7 +18,7 @@ private let sessionDisplayChanged: CGDisplayReconfigurationCallBack = { display,
 
 @MainActor
 final class SessionDelegate: NSObject, NSApplicationDelegate {
-    let provider = LegacyNativeAttachment()
+    let provider = ProcessNameOutputAttachment()
     lazy var backend = RetainedSessionBackend(attachment: provider)
     lazy var controller = SessionController(backend: backend)
     var health: Timer?
@@ -47,6 +47,27 @@ final class SessionDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        if Array(CommandLine.arguments.dropFirst()) == ["--check-identity"] {
+            // Observe the renamed helper's own window attribution without acquiring
+            // an output or creating virtual displays. Never activate or accept input.
+            let window = SessionCarrier(contentRect: NSRect(x: -30000, y: -30000, width: 16, height: 16),
+                styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.ignoresMouseEvents = true
+            window.orderBack(nil)
+            let windows = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]] ?? []
+            let own = windows.first { ($0[kCGWindowNumber as String] as? Int) == window.windowNumber }
+            let result: [String: Any] = ["process_name": ProcessInfo.processInfo.processName,
+                "window_owner": own?[kCGWindowOwnerName as String] ?? NSNull(),
+                "display_name": NSRunningApplication.current.localizedName ?? "",
+                "output_mutations": 0, "provider_available": provider.available]
+            if let data = try? JSONSerialization.data(withJSONObject: result, options: [.sortedKeys]) {
+                FileHandle.standardOutput.write(data + Data([10]))
+            }
+            window.close()
+            NSApp.terminate(nil)
+            return
+        }
         if Array(CommandLine.arguments.dropFirst()) == ["--check-windows"] {
             // Explicit read-only probe through the signed LaunchServices helper.
             // Uses the same bounded AX path as Prepare, with no display mutations.
@@ -164,7 +185,7 @@ final class SessionDelegate: NSObject, NSApplicationDelegate {
         result["screen_recording"] = CGPreflightScreenCaptureAccess()
         result["monitors"] = backend.monitorRecords()
         result["diagnostic"] = backend.diagnostic()
-        result["provider"] = "legacy-process-name-experimental"
+        result["provider"] = "process-name-output"
         result["provider_preflight"] = provider.preflight
         if !provider.available {
             result["message"] = provider.preflight["error"] as? String ?? "Output attachment is unavailable on this macOS build."
@@ -175,6 +196,7 @@ final class SessionDelegate: NSObject, NSApplicationDelegate {
         if command != "status" {
             Diagnostics.record("native-session-command", ["command": command, "ok": error == nil,
                 "stage": controller.stage, "phase": controller.phase.rawValue,
+                "window_warning": backend.windowWarning as Any? ?? NSNull(),
                 "error": error as Any? ?? NSNull(),
                 "timing": controller.timing as Any? ?? NSNull()])
         }
@@ -190,7 +212,7 @@ final class SessionDelegate: NSObject, NSApplicationDelegate {
         signal(SIGPIPE, SIG_IGN) // A lost reader requests cleanup; it must not kill the display owner.
         // Build/identity check only: no display creation, role setter or permissions UI.
         if CommandLine.arguments.contains("--preflight") {
-            var result = DQSLegacyPreflight() as? [String: Any] ?? [:]
+            var result = ScreenQuickSplitOutputPreflight() as? [String: Any] ?? [:]
             result["accessibility"] = AXIsProcessTrusted()
             result["screen_recording"] = CGPreflightScreenCaptureAccess()
             result["output_mutations"] = 0

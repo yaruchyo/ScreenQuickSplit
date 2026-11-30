@@ -11,6 +11,10 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic) unsigned int maxPixelsWide;
 @property(nonatomic) unsigned int maxPixelsHigh;
 @property(nonatomic) CGSize sizeInMillimeters;
+@property(nonatomic) CGPoint whitePoint;
+@property(nonatomic) CGPoint redPrimary;
+@property(nonatomic) CGPoint greenPrimary;
+@property(nonatomic) CGPoint bluePrimary;
 @property(nonatomic) unsigned int vendorID;
 @property(nonatomic) unsigned int productID;
 @property(nonatomic) unsigned int serialNum;

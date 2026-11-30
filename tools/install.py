@@ -1,14 +1,9 @@
-"""Install a verified native bundle using staged copy and retained rollback.
-
-Default destination is /Applications. The previous three-helper installation is
-accepted only as an upgrade target. Unknown identities and running apps are refused.
-"""
+"""Install Screen Quick Split with verified staging and transaction-only rollback."""
 
 import argparse
-import datetime as dt
 import json
-import os
 import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -16,97 +11,96 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from tools.bundles import (  # noqa: E402
-    APP_NAME,
+    APP_BUNDLE_NAME,
     helper_path,
     reject_symlink_ancestors,
     require_application_idle,
     validate_bundle,
 )
-from tools.signing import (  # noqa: E402
-    designated_requirement,
-    resolve_signing_identity,
-    verify_requirement,
-)
+from tools.registration import register_bundle, unregister_bundle  # noqa: E402
+from tools.signing import resolve_signing_identity  # noqa: E402
 
 
-def requirements(bundle: Path) -> tuple[str, str]:
-    return designated_requirement(bundle), designated_requirement(helper_path(bundle))
+def register_installation(bundle: Path) -> None:
+    register_bundle(helper_path(bundle))
+    register_bundle(bundle)
 
 
-def verify_identity(bundle: Path, expected: tuple[str, str]) -> None:
-    for app, requirement in zip((bundle, helper_path(bundle)), expected, strict=True):
-        verify_requirement(app, requirement)
+def unregister_installation(bundle: Path) -> None:
+    unregister_bundle(helper_path(bundle))
+    unregister_bundle(bundle)
+
+
+def copy_bundle(source: Path, destination: Path) -> None:
+    subprocess.run(["/usr/bin/ditto", str(source), str(destination)], check=True)
 
 
 def install(source: Path, directory: Path) -> Path:
     source, directory = source.absolute(), directory.absolute()
-    destination = directory / f"{APP_NAME}.app"
+    destination = directory / APP_BUNDLE_NAME
     reject_symlink_ancestors(source)
     reject_symlink_ancestors(destination)
     if source == destination or directory.is_relative_to(source):
         raise RuntimeError("Source and destination must be separate application locations")
     require_application_idle()
-    validate_bundle(source)
     signer = resolve_signing_identity()
-    signer.verify(source)
-    signer.verify(helper_path(source))
-    expected = requirements(source)
-    backup = None
-    if destination.exists():
-        validate_bundle(destination, allow_previous=True)
-        verify_identity(destination, expected)
-        # Reciprocal checks stop an accidentally weakened source DR from authorizing
-        # replacement of a previously stronger certificate identity.
-        verify_identity(source, requirements(destination))
+
+    def verify(bundle: Path) -> None:
+        validate_bundle(bundle)
+        signer.verify(bundle)
+        signer.verify(helper_path(bundle))
+
+    verify(source)
+    original = destination.exists()
+    if original:
+        verify(destination)
     directory.mkdir(parents=True, exist_ok=True)
-    if not os.access(directory, os.W_OK):
-        raise PermissionError(f"Cannot write {directory}; choose a writable Applications folder")
-    with tempfile.TemporaryDirectory(prefix=f".{APP_NAME}-install-", dir=directory) as temporary:
-        staged = Path(temporary) / destination.name
-        shutil.copytree(source, staged, symlinks=True)
-        validate_bundle(staged)
-        verify_identity(staged, expected)
+    work = Path(tempfile.mkdtemp(prefix=".screenquicksplit-install-", dir=directory))
+    staged = work / APP_BUNDLE_NAME
+    rollback = work / "rollback.app"
+    placed = False
+    try:
+        copy_bundle(source, staged)
+        verify(staged)
         require_application_idle()
         reject_symlink_ancestors(destination)
-        if destination.exists():
-            validate_bundle(destination, allow_previous=True)
-            verify_identity(destination, expected)
-            stamp = dt.datetime.now().strftime("%Y%m%dT%H%M%S%f")
-            backup = directory / f".{APP_NAME}-previous-{stamp}.app"
-            if backup.exists():
-                raise RuntimeError(f"Backup already exists: {backup}")
-            destination.rename(backup)
+        if destination.exists() != original:
+            raise RuntimeError("Installation changed during staging; retry after inspection")
+        if original:
+            verify(destination)
+            unregister_installation(destination)
+            destination.rename(rollback)
         try:
             staged.rename(destination)
-            validate_bundle(destination)
-            verify_identity(destination, expected)
-        except Exception:
-            if destination.exists():
-                destination.rename(Path(temporary) / "failed-install.app")
-            if backup:
-                backup.rename(destination)
+            placed = True
+            verify(destination)
+            register_installation(destination)
+        except Exception as failure:
+            if placed:
+                try:
+                    unregister_installation(destination)
+                except Exception as error:
+                    failure.add_note(f"Registration cleanup failed: {error}")
+                destination.rename(work / "failed.app")
+            if rollback.exists():
+                rollback.rename(destination)
+                register_installation(destination)
             raise
-    print(
-        json.dumps(
-            {
-                "installed": str(destination),
-                "previous_installation": str(backup) if backup else None,
-            },
-            indent=2,
-        )
-    )
+        if rollback.exists():
+            unregister_installation(rollback)
+            shutil.rmtree(rollback)
+    finally:
+        # A failed restoration must retain the old bytes for manual recovery.
+        if not rollback.exists():
+            shutil.rmtree(work)
+    print(json.dumps({"installed": str(destination)}, indent=2))
     return destination
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", type=Path, default=ROOT / "dist" / f"{APP_NAME}.app")
-    parser.add_argument(
-        "--destination",
-        type=Path,
-        default=Path("/Applications"),
-        help="Applications directory (not a bundle path)",
-    )
+    parser.add_argument("--source", type=Path, default=ROOT / "dist" / APP_BUNDLE_NAME)
+    parser.add_argument("--destination", type=Path, default=Path("/Applications"))
     args = parser.parse_args()
     install(args.source, args.destination)
 

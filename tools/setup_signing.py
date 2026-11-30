@@ -62,7 +62,7 @@ def create_local() -> None:
                 capture_output=True,
                 text=True,
             ).stdout
-            with tempfile.TemporaryDirectory(prefix="dqs-signing-trust-") as temporary:
+            with tempfile.TemporaryDirectory(prefix="screenquicksplit-signing-trust-") as temporary:
                 cert = Path(temporary) / "cert.pem"
                 cert.write_text(certificate)
                 subprocess.run(
@@ -103,7 +103,7 @@ def create_local() -> None:
     openssl = shutil.which("openssl")
     if not openssl:
         raise RuntimeError("OpenSSL is required to create the local certificate.")
-    with tempfile.TemporaryDirectory(prefix="dqs-signing-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="screenquicksplit-signing-") as temporary:
         folder = Path(temporary)
         folder.chmod(0o700)
         key, cert, archive = (folder / name for name in ("key.pem", "cert.pem", "identity.p12"))
@@ -116,8 +116,8 @@ def create_local() -> None:
             "subjectKeyIdentifier=hash\n"
         )
         environment = os.environ.copy()
-        environment["DQS_KEY_PASSWORD"] = secrets.token_urlsafe(32)
-        environment["DQS_P12_PASSWORD"] = secrets.token_urlsafe(32)
+        environment["SCREENQUICKSPLIT_KEY_PASSWORD"] = secrets.token_urlsafe(32)
+        environment["SCREENQUICKSPLIT_P12_PASSWORD"] = secrets.token_urlsafe(32)
         subprocess.run(
             [
                 openssl,
@@ -136,7 +136,7 @@ def create_local() -> None:
                 "-out",
                 str(cert),
                 "-passout",
-                "env:DQS_KEY_PASSWORD",
+                "env:SCREENQUICKSPLIT_KEY_PASSWORD",
             ],
             env=environment,
             check=True,
@@ -156,9 +156,9 @@ def create_local() -> None:
                 "-name",
                 LOCAL_IDENTITY_NAME,
                 "-passin",
-                "env:DQS_KEY_PASSWORD",
+                "env:SCREENQUICKSPLIT_KEY_PASSWORD",
                 "-passout",
-                "env:DQS_P12_PASSWORD",
+                "env:SCREENQUICKSPLIT_P12_PASSWORD",
                 "-keypbe",
                 "PBE-SHA1-3DES",
                 "-certpbe",
@@ -180,7 +180,7 @@ def create_local() -> None:
                 "-f",
                 "pkcs12",
                 "-P",
-                environment["DQS_P12_PASSWORD"],
+                environment["SCREENQUICKSPLIT_P12_PASSWORD"],
                 "-x",
                 "-T",
                 "/usr/bin/codesign",

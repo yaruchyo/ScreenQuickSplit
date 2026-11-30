@@ -21,10 +21,21 @@ final class SessionWindowMemory {
     var before: [(ManagedWindow, CGRect)] = []
     private var destinations: [WindowPlacementTarget] = []
     private var parkedPrivateBounds: CGRect?
+    private var plannedWindows: [ManagedWindow] = []
+    private var plannedCurrent: SessionDesktopLayout?
+    private var plannedTarget: SessionDesktopLayout?
+    private var warningApplications = Set<String>()
+    var warning: String? {
+        warningApplications.isEmpty ? nil : "Workspace ready. Some window positions could not be restored in \(warningApplications.sorted().joined(separator: ", "))."
+    }
 
-    func checkpoint(_ config: PhysicalConfiguration) async throws {
-        let windows = try await WindowAccess.windows(in: config.entries.map { $0.bounds })
-        try requireWindowed(windows)
+    func checkpoint(_ config: PhysicalConfiguration, dell: CGDirectDisplayID) async throws {
+        warningApplications = []
+        let required = config.entries.filter { $0.id == dell }.map(\.bounds)
+        let inspection = try await WindowAccess.inspect(in: config.entries.map(\.bounds), requiredRegions: required)
+        noteSkipped(inspection.skippedApplications)
+        let windows = inspection.windows
+        try requireWindowed(windows.filter { window in required.contains { Geometry.containsCenter($0, window.frame) } })
         initial = windows.compactMap { window in
             guard let screen = config.entries.first(where: { Geometry.containsCenter($0.bounds, window.frame) }) else { return nil }
             return Initial(window: window, physicalID: screen.id,
@@ -38,7 +49,7 @@ final class SessionWindowMemory {
             let bounds = CGDisplayBounds(id)
             return WindowPlacementTarget(window: entry.window,
                 frame: entry.local.offsetBy(dx: bounds.minX, dy: bounds.minY),
-                destination: entry.physicalID == dell ? bounds : nil)
+                destination: bounds, required: entry.physicalID == dell)
         }
         _ = try await applyPlacement(targets)
     }
@@ -49,17 +60,40 @@ final class SessionWindowMemory {
         }
     }
 
+    func inspectBefore(_ desired: WorkspaceMode, current: SessionDesktopLayout,
+                       target: SessionDesktopLayout) async throws {
+        plannedCurrent = nil; plannedTarget = nil; plannedWindows = []
+        warningApplications = []
+        let roles: [SessionDesktopRole] = current.mode == .split
+            ? [.presentation, .privateDesktop, .laptop] : [.presentation, .laptop]
+        let affected = roles.filter { current.requiresWindowRelocation($0, to: target) }
+        let inspected = roles.filter { $0 != .laptop || affected.contains($0) || !parked.isEmpty }
+        let inspection = try await WindowAccess.inspect(in: inspected.map { current.rect($0) },
+            requiredRegions: affected.map { current.rect($0) },
+            requiredPIDs: Set(parked.map { $0.window.pid }))
+        noteSkipped(inspection.skippedApplications)
+        try requireWindowed(inspection.windows.filter { window in
+            current.owner(of: window.frame).map { affected.contains($0) } == true
+        })
+        plannedWindows = inspection.windows
+        plannedCurrent = current; plannedTarget = target
+    }
+
     func beforeSwitch(_ desired: WorkspaceMode, desktops: [VirtualDesktop], laptop: CGDirectDisplayID,
                       currentLayout: SessionDesktopLayout, targetLayout: SessionDesktopLayout) async throws {
+        guard plannedCurrent == currentLayout, plannedTarget == targetLayout else {
+            throw SplitError("The desktop arrangement changed after window inspection. Retry the switch.")
+        }
         let primary = desktops[0].bounds
         let side = desired == .full ? desktops[1].bounds : .zero
-        let windows = try await WindowAccess.windows(in: [CGDisplayBounds(laptop), primary] + (desired == .full ? [side] : []))
-        try requireWindowed(windows)
+        let windows = plannedWindows
+        plannedCurrent = nil; plannedTarget = nil; plannedWindows = []
         before = windows.map { ($0, $0.frame) }
         destinations = before.map { window, frame in
-            guard let role = currentLayout.owner(of: frame) else { return WindowPlacementTarget(window: window, frame: frame) }
+            guard let role = currentLayout.owner(of: frame) else { return WindowPlacementTarget(window: window, frame: frame, required: false) }
             return WindowPlacementTarget(window: window,
-                frame: currentLayout.rebased(frame, role: role, to: targetLayout), destination: targetLayout.rect(role))
+                frame: currentLayout.rebased(frame, role: role, to: targetLayout), destination: targetLayout.rect(role),
+                required: currentLayout.requiresWindowRelocation(role, to: targetLayout))
         }
         // Decide restoration intent before modesetting can relocate windows.
         let restores = (desired == .split ? parked : fitted).filter { entry in
@@ -73,6 +107,9 @@ final class SessionWindowMemory {
                 (Geometry.containsCenter(primary, $0.frame) &&
                     !Geometry.contained($0.frame, in: fitting))
         }
+        // Only these windows can receive setters before topology changes. A failed
+        // required move must not turn unrelated position memories into rollback work.
+        before = moving.map { ($0, $0.frame) }
         let destination = desired == .full ? SessionTopology.usable(laptop) :
             fitting
         let placement = try await WindowAccess.place(moving, from: desired == .full ? side : primary, into: destination)
@@ -104,7 +141,11 @@ final class SessionWindowMemory {
                 original = currentLayout.rebased(entry.original, role: .presentation, to: targetLayout)
             }
             // Replaying a user's original placement must remain exact.
-            destinations.append(WindowPlacementTarget(window: entry.window, frame: original))
+            // Private recovery is mandatory. Cosmetic re-expansion on Presentation
+            // is best-effort once its desktop remains usable.
+            destinations.append(WindowPlacementTarget(window: entry.window, frame: original,
+                destination: desired == .split ? targetLayout.privateDesktop : targetLayout.presentation,
+                required: desired == .split))
         }
         if desired == .full { parked = saved; parkedPrivateBounds = side; fitted = [] }
         else { fitted = saved; parked = [] }
@@ -153,17 +194,27 @@ final class SessionWindowMemory {
         }
     }
 
-    func apply(_ targets: [(ManagedWindow, CGRect)]) async throws {
-        _ = try await applyPlacement(targets.map { WindowPlacementTarget(window: $0.0, frame: $0.1) })
+    func apply(_ targets: [(ManagedWindow, CGRect)], required: Bool = true) async throws {
+        _ = try await applyPlacement(targets.map { WindowPlacementTarget(window: $0.0, frame: $0.1, required: required) })
     }
 
     private func applyPlacement(_ targets: [WindowPlacementTarget]) async throws -> [UUID: CGRect] {
-        let result = try await WindowAccess.apply(targets)
-        recordConstrained(result, targets: targets.map { $0.window })
+        let mandatory = targets.filter(\.required)
+        let result = try await WindowAccess.apply(mandatory)
+        recordConstrained(result, targets: mandatory.map(\.window))
         guard result.pending.isEmpty else {
-            throw SplitError("Window geometry needs recovery: \(WindowAccess.applications(result.pending)).")
+            throw SplitError("Required window placement could not be verified: \(WindowAccess.applications(result.pending)).")
         }
-        return result.accepted
+        let optional = targets.filter { !$0.required }
+        let assistance = try await WindowAccess.apply(optional, timeout: 0.5)
+        noteSkipped(assistance.pending.map(\.appName))
+        return result.accepted.merging(assistance.accepted) { _, next in next }
+    }
+
+    func noteSkipped(_ applications: [String]) {
+        guard !applications.isEmpty else { return }
+        warningApplications.formUnion(applications)
+        Diagnostics.record("optional-window-placement-skipped", ["applications": applications.sorted()])
     }
 
     private func restoreBeforeFailure(_ message: String) async throws -> Never {

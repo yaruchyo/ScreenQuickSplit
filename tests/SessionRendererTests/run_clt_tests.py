@@ -15,7 +15,7 @@ def main():
     test = scratch / "WindowInspectionTests.swift"
     test.write_text((root / "tests/SessionRendererTests/WindowInspectionTests.swift").read_text()
                     .replace("import XCTest", "import Foundation")
-                    .replace("@testable import DQSComposeV1", ""))
+                    .replace("@testable import ScreenQuickSplitHelper", ""))
     runner = scratch / "Runner.swift"
     runner.write_text('''import Foundation
 @main enum RendererTestRunner {

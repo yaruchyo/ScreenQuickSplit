@@ -43,15 +43,13 @@ final class RetainedSessionBackend: SessionBackend {
     private var outputAcquired = false
     private var destinationWasRemoved = false
     private var retiringDisplayIDs: Set<CGDirectDisplayID> = []
-    // Retain identities for warm Full/Split, but do not resurrect a previous
-    // renderer's WindowServer role/arrangement from its virtual serial numbers.
-    private let virtualIdentityOffset = UInt32.random(in: 1_000_000...4_000_000_000)
     var onFailure: (() -> Void)?
 
     init(attachment: any NativeOutputAttachment) { self.attachment = attachment }
     var attachmentAvailable: Bool { attachment.available }
     var restoreNativeOnSwitchFailure: Bool { attachment.restoreNativeOnSwitchFailure }
     var requiresFreshRendererAfterRelease: Bool { attachment.requiresFreshRendererAfterRelease }
+    var windowWarning: String? { memory.warning }
 
     func beginObservationDecision() { decisionDepth += 1 }
     func endObservationDecision() {
@@ -216,7 +214,7 @@ final class RetainedSessionBackend: SessionBackend {
         try VirtualDesktop.checkRuntime()
         let saved = PhysicalConfiguration()
         guard let preparationLease = publication.lease else { throw SplitError("Preparation was cancelled.") }
-        try await memory.checkpoint(saved)
+        try await memory.checkpoint(saved, dell: target)
         try publication.require(preparationLease)
         guard saved.preserved() else {
             throw SplitError("Physical display configuration changed while inspecting windows. Retry preparation.")
@@ -227,9 +225,9 @@ final class RetainedSessionBackend: SessionBackend {
         attachmentSamples = 0; attachmentTotalSeconds = 0; attachmentMaximumSeconds = 0
         layout = SessionLayout.infer(laptop: CGDisplayBounds(laptop), dell: CGDisplayBounds(target))
         laptopOrigin = try layout.origin(laptop: CGDisplayBounds(laptop).size)
-        desktops.append(try VirtualDesktop(index: 0, supportsFullWidth: true, identityOffset: virtualIdentityOffset,
+        desktops.append(try VirtualDesktop(index: 0, supportsFullWidth: true,
                                           refreshRate: requestedRefreshRate))
-        desktops.append(try VirtualDesktop(index: 1, supportsFullWidth: true, identityOffset: virtualIdentityOffset,
+        desktops.append(try VirtualDesktop(index: 1, supportsFullWidth: true,
                                           refreshRate: requestedRefreshRate))
         try await wait { self.desktops.allSatisfy { CGDisplayIsOnline($0.id) != 0 } }
         try await wait {
@@ -240,10 +238,17 @@ final class RetainedSessionBackend: SessionBackend {
             throw SplitError("No common refresh rate is available for all Full and Split modes.")
         }
         refreshRate = selected
+        // Stable display IDs may replay a saved arrangement. Validate the physical
+        // destination before changing virtual topology or moving any user windows;
+        // never treat a remembered UUID as proof of current output ownership.
+        guard nativeDellAvailable(target), CGDisplayIsInMirrorSet(target) == 0,
+              SessionTopology.screens().contains(target) else {
+            throw SplitError("The physical display role changed while creating virtual desktops. Preparation was cancelled.")
+        }
         Diagnostics.record("session-refresh-rate-selected", ["requested_hz": requestedRefreshRate.rawValue,
             "selected_hz": refreshRate.rawValue, "fallback": refreshRate != requestedRefreshRate,
             "physical_output_verified": false])
-        // Cold arrangement is separate from warm switching and reuses the proven identities.
+        // Explicitly normalize retained mirror/mode/origin state on every cold start.
         try SessionTopology.configure(desktops, laptop: laptop, mode: .full, refreshRate: refreshRate,
                                       laptopOrigin: laptopOrigin, checkAttachment: {})
         // Source creation can replay a saved physical role. Detect that before
@@ -327,6 +332,18 @@ final class RetainedSessionBackend: SessionBackend {
             "mean_ms": attachmentSamples > 0 ? attachmentTotalSeconds * 1000 / Double(attachmentSamples) : 0,
             "maximum_ms": attachmentMaximumSeconds * 1000]
         return result
+    }
+
+    func inspectBefore(_ mode: WorkspaceMode) async throws {
+        let interval = RendererTrace.begin("WindowInspection")
+        defer { RendererTrace.end("WindowInspection", interval) }
+        try ensureAttachment()
+        guard let current = currentLayout() else { throw SplitError("Desktop layout is unavailable.") }
+        arrangements.acceptExternal(current)
+        guard let next = arrangements.target(mode) else { throw SplitError("Missing target arrangement.") }
+        try await memory.inspectBefore(mode, current: current, target: next)
+        try ensureAttachment()
+        guard currentLayout() == current else { throw SplitError("Desktop layout changed during inspection.") }
     }
 
     func placeBefore(_ mode: WorkspaceMode) async throws {
@@ -547,7 +564,9 @@ final class RetainedSessionBackend: SessionBackend {
         }
         // Capture accepted display-local placement before restoring physical origins.
         let physical = useDell ? [target, laptop] : [laptop]
-        let windows = try await WindowAccess.windows(in: physical.map { CGDisplayBounds($0) })
+        let inspection = try await WindowAccess.inspect(in: physical.map { CGDisplayBounds($0) }, requiredRegions: [])
+        memory.noteSkipped(inspection.skippedApplications)
+        let windows = inspection.windows
         let locals = windows.compactMap { window -> (ManagedWindow, CGDirectDisplayID, CGRect)? in
             guard let id = physical.first(where: { Geometry.containsCenter(CGDisplayBounds($0), window.frame) }) else { return nil }
             let bounds = CGDisplayBounds(id)
@@ -568,7 +587,7 @@ final class RetainedSessionBackend: SessionBackend {
             guard CGDisplayIsActive(id) != 0, SessionTopology.screens().contains(id) else { return nil }
             let bounds = CGDisplayBounds(id)
             return (window, local.offsetBy(dx: bounds.minX, dy: bounds.minY))
-        })
+        }, required: false)
         Diagnostics.record("local-session-resources-released", diagnostic())
         if let attachmentFailure {
             // A physical remove notification can arrive during the async inverse.

@@ -26,6 +26,12 @@ struct WindowPlacementTarget: Sendable {
     /// nil requires exact restoration. A bound allows only stable constrained
     /// dimensions at the requested (or size-clamped) origin on this desktop.
     var destination: CGRect? = nil
+    var required = true
+}
+
+struct WindowInspection {
+    let windows: [ManagedWindow]
+    let skippedApplications: [String]
 }
 
 struct WindowPlacementResult: Sendable {
@@ -66,6 +72,8 @@ private final class AXOperation: @unchecked Sendable {
     var budget: WindowOperationBudget
     var callCeiling = 0.15 // Queue-confined; only unresolved retries increase it.
     var lastReadAttribute: String? // Queue-confined diagnostic context; never attribute values.
+    var lastReadSeconds = 0.0
+    var lastReadTimeout = 0.0
 
     init(duration: Double, calls: Int) {
         budget = WindowOperationBudget(start: ProcessInfo.processInfo.systemUptime,
@@ -95,7 +103,7 @@ private final class AXOperation: @unchecked Sendable {
 
 private final class AXWindowExecutor: @unchecked Sendable {
     static let shared = AXWindowExecutor()
-    private let queue = DispatchQueue(label: "local.dellquicksplit.window-access", qos: .userInitiated)
+    private let queue = DispatchQueue(label: "local.screenquicksplit.window-access", qos: .userInitiated)
     private struct WeakToken { weak var value: AXWindowToken? }
     private var tokens: [pid_t: [WeakToken]] = [:]
 
@@ -135,6 +143,9 @@ private final class AXWindowExecutor: @unchecked Sendable {
         dispatchPrecondition(condition: .onQueue(queue))
         operation.lastReadAttribute = key
         let timeout = try operation.timeout(until: deadline)
+        operation.lastReadTimeout = Double(timeout)
+        let started = ProcessInfo.processInfo.systemUptime
+        defer { operation.lastReadSeconds = ProcessInfo.processInfo.systemUptime - started }
         guard AXUIElementSetMessagingTimeout(element, timeout) == .success else { throw AXReadFailure.malformed }
         var value: CFTypeRef?
         let error = AXUIElementCopyAttributeValue(element, key as CFString, &value)
@@ -168,6 +179,8 @@ private final class AXWindowExecutor: @unchecked Sendable {
             var fields: [String: Any] = ["application": app.name, "pid": app.pid,
                 "attribute": operation.lastReadAttribute as Any? ?? NSNull(),
                 "attempt": attempt, "calls": operation.budget.calls,
+                "read_ms": operation.lastReadSeconds * 1000,
+                "timeout_ms": operation.lastReadTimeout * 1000,
                 "remaining_ms": max(0, operation.deadline - ProcessInfo.processInfo.systemUptime) * 1000]
             switch error {
             case AXReadFailure.response(let code): fields["ax_error"] = code.rawValue
@@ -304,6 +317,17 @@ private final class AXWindowExecutor: @unchecked Sendable {
                     if acceptance == .constrainedSize { result.constrained.insert(id) }
                 }
             }
+            if result.accepted[id] == nil, !result.closed.contains(id) {
+                func rect(_ value: CGRect) -> [CGFloat] { [value.minX, value.minY, value.width, value.height] }
+                Diagnostics.record("window-placement-unverified", [
+                    "application": target.window.appName, "pid": target.window.pid,
+                    "attempt": attempts[id, default: 0], "verification_only": !issueMoves,
+                    "requested": rect(target.frame),
+                    "destination": target.destination.map(rect) as Any? ?? NSNull(),
+                    "observed": result.observed[id].map(rect) as Any? ?? NSNull(),
+                    "remaining_ms": max(0, operation.deadline - ProcessInfo.processInfo.systemUptime) * 1000,
+                ])
+            }
         }
         return result
     }
@@ -322,6 +346,13 @@ private final class AXWindowExecutor: @unchecked Sendable {
 @MainActor
 enum WindowAccess {
     static func windows(in regions: [CGRect]) async throws -> [ManagedWindow] {
+        try await inspect(in: regions, requiredRegions: regions).windows
+    }
+
+    /// Fail only when an unreadable app owns a window on a desktop that needs a
+    /// verified move. Optional layout memories may be omitted, never invented.
+    static func inspect(in regions: [CGRect], requiredRegions: [CGRect],
+                        requiredPIDs: Set<pid_t> = []) async throws -> WindowInspection {
         try Task.checkCancellation()
         guard let visible = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
             as? [[String: Any]] else {
@@ -331,16 +362,24 @@ enum WindowAccess {
             guard (info[kCGWindowLayer as String] as? Int) == 0,
                   let bounds = info[kCGWindowBounds as String] as? [String: Any],
                   let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary),
-                  regions.contains(where: { Geometry.containsCenter($0, rect) }) else { return nil }
+                  regions.contains(where: { Geometry.containsCenter($0, rect) }) ||
+                    requiredRegions.contains(where: { $0.intersects(rect) }) else { return nil }
             return info[kCGWindowOwnerPID as String] as? pid_t
         })
+        let requiredOwners = Set(visible.compactMap { info -> pid_t? in
+            guard (info[kCGWindowLayer as String] as? Int) == 0,
+                  let bounds = info[kCGWindowBounds as String] as? [String: Any],
+                  let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary),
+                  requiredRegions.contains(where: { $0.intersects(rect) }) else { return nil }
+            return info[kCGWindowOwnerPID as String] as? pid_t
+        }).union(requiredPIDs)
         // Snapshot Cocoa on MainActor. Only these values cross to the AX queue.
         let apps = NSWorkspace.shared.runningApplications.compactMap { app -> AXApplicationSnapshot? in
             let pid = app.processIdentifier
             guard pid != getpid(), pid != getppid(), app.activationPolicy == .regular,
-                  !app.isHidden, owners.contains(pid) else { return nil }
+                  !app.isHidden, owners.contains(pid) || requiredPIDs.contains(pid) else { return nil }
             return AXApplicationSnapshot(pid: pid, name: app.localizedName ?? "Application")
-        }
+        }.sorted { requiredOwners.contains($0.pid) && !requiredOwners.contains($1.pid) }
         let operation = AXOperation(duration: 4, calls: 768)
         var policy = WindowPlacementPolicy(ids: apps.map { $0.pid }, start: ProcessInfo.processInfo.systemUptime,
                                            duration: 4, maximumAttempts: 3)
@@ -365,13 +404,24 @@ enum WindowAccess {
                     // A permanent attribute/permission failure still fails closed.
                     terminal.insert(app.pid)
                 } catch { /* Retry only these unresolved applications. */ }
+                // Optional restoration must not consume repeated AX attempts.
+                if !requiredOwners.contains(app.pid), policy.pending.contains(app.pid) {
+                    terminal.insert(app.pid)
+                }
             }
             if !attempted || policy.pending.isEmpty { break }
             round += 1
             try await pause(until: operation.deadline, seconds: Double(round) * 0.12)
         }
-        guard policy.pending.isEmpty else { throw inspectionError(apps.filter { policy.pending.contains($0.pid) }) }
-        return found
+        let unresolved = apps.filter { policy.pending.contains($0.pid) }
+        let required = unresolved.filter { requiredOwners.contains($0.pid) }
+        Diagnostics.record("window-inspection-result", ["applications": apps.count,
+            "required_applications": requiredOwners.count, "windows": found.count,
+            "unresolved_required": required.map(\.name),
+            "skipped_optional": unresolved.filter { !requiredOwners.contains($0.pid) }.map(\.name),
+            "elapsed_ms": (ProcessInfo.processInfo.systemUptime - (operation.deadline - 4)) * 1000])
+        guard required.isEmpty else { throw inspectionError(required) }
+        return WindowInspection(windows: found, skippedApplications: unresolved.map(\.name))
     }
 
     private static func inspectionError(_ apps: [AXApplicationSnapshot]) -> SplitError {

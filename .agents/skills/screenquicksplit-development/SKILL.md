@@ -1,16 +1,31 @@
 ---
 name: screenquicksplit-development
-description: "Implement or review ScreenQuickSplit Swift modules, typed IPC, Python build tooling, signing packaging, tests or installation. Use for native refactor work and repository documentation validation."
+description: "Build, test, sign and install ScreenQuickSplit, or select validation for a code change."
 ---
 
-# ScreenQuickSplit development
+# Development
 
-Follow [target architecture](../screenquicksplit-architecture/SKILL.md), then the relevant
-[build/install procedure](references/build-install.md) or
-[validation gates](references/validation.md). Preserve the
-[identity contract](../screenquicksplit-macos/references/identity.md).
+Run from repository root; inspect the relevant script for options and side effects.
 
-Keep core state transitions hardware-free and private APIs isolated. Inspect actual
-module interfaces and their tests. Run scoped checks and
-report their limits. Documentation-only edits need the read-only
-[repository validator](scripts/validate_repository.py), not live display tests.
+| Task | Entry point |
+|---|---|
+| Native and tooling tests | `uv run python -B tools/test.py` ([runner](../../../tools/test.py)) |
+| One tooling suite | `uv run python -B -m pytest -q tests/tooling/<file>` |
+| Lint | `uv run ruff check tools tests/tooling .agents/skills/*/scripts` |
+| Signed release build | `python3 -B tools/build.py` ([builder](../../../tools/build.py)) |
+| Authorized installation | `python3 -B tools/install.py` ([installer](../../../tools/install.py)) |
+| Signing configuration | [signing.py](../../../tools/signing.py), [setup_signing.py](../../../tools/setup_signing.py) |
+| Skill links/frontmatter only | `python3 -B .agents/skills/screenquicksplit-development/scripts/validate_repository.py` |
+
+The test runner selects XCTest or the hardware-free CLT runners. Match test scope
+to the changed boundary in [tests](../../../tests/); reuse existing fixtures.
+Prefer observable outcomes and concrete regressions over mocks that repeat code.
+Keep distinct failure cases for publication, recovery and installation rollback.
+Compare packaging metadata to its source rather than hard-coding each release.
+
+For installation, quit the app/helper normally first. Inspect
+[EntryPoint.swift](../../../Sources/ScreenQuickSplitApp/EntryPoint.swift) for the
+status/quit installation check. Launch the signed bundle through LaunchServices.
+Display/permission changes require live authorization; consult
+[macOS](../screenquicksplit-macos/SKILL.md). Build success and submitted frames do
+not prove panel behavior, privacy or latency. Report checks and limitations in chat.

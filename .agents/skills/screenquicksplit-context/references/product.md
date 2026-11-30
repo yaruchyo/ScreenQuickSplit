@@ -1,6 +1,6 @@
 # Product contract
 
-ScreenQuickSplit presents two independent workspaces on a Dell U3425WE over the
+Screen Quick Split presents two independent workspaces on a Dell U3425WE over the
 existing direct Thunderbolt cable. PBP/Screen Partition stays Off; software composes
 the full 3440×1440 output.
 

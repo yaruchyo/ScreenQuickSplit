@@ -40,10 +40,11 @@ def test_missing_configured_key_does_not_fallback(tmp_path, monkeypatch):
 
 
 def test_local_requirement_uses_stable_certificate_not_code_hash():
-    requirement = signing.SigningIdentity(FINGERPRINT, True).requirement("local.dellquicksplit.app")
+    requirement = signing.SigningIdentity(FINGERPRINT, True).requirement(
+        "local.screenquicksplit.app")
     assert (
         requirement
-        == f'identifier "local.dellquicksplit.app" and certificate leaf = H"{FINGERPRINT}"'
+        == f'identifier "local.screenquicksplit.app" and certificate leaf = H"{FINGERPRINT}"'
     )
     assert "cdhash" not in requirement
 

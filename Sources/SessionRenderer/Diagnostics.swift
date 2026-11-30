@@ -4,8 +4,8 @@ import Foundation
 /// Never stores window titles, captured pixels, keystrokes or document contents.
 enum Diagnostics {
     static let directory = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Library/Application Support/DellQuickSplit")
-    private static let queue = DispatchQueue(label: "local.dellquicksplit.diagnostics", qos: .utility)
+        .appendingPathComponent("Library/Application Support/ScreenQuickSplit")
+    private static let queue = DispatchQueue(label: "local.screenquicksplit.diagnostics", qos: .utility)
     // A bounded producer queue prevents recovery failures from retaining unlimited
     // payloads when filesystem I/O stalls. All formatting and file work is off main.
     private static let slots = DispatchSemaphore(value: 64)

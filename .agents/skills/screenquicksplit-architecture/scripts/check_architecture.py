@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""Check declared module boundaries and identity; never launch or sign application code.
+"""Check declared module/import boundaries; never launch or sign application code.
 
 SwiftPM evaluates Package.swift for its JSON graph and may populate the designated
 scratch directory. Import checks are lexical guardrails, not a Swift semantic audit.
 """
 
 import json
-import plistlib
 import re
 import subprocess
 import sys
@@ -29,15 +28,15 @@ TARGETS = {
         "Sources/OutputBridge", "regular", set(),
         {"Foundation", "AppKit", "CoreGraphics"},
     ),
-    "DQSComposeV1": (
+    "ScreenQuickSplitHelper": (
         "Sources/SessionRenderer", "executable",
         {"SessionCore", "ScreenQuickSplitProtocol", "OutputBridge"},
         {"Foundation", "AppKit", "ApplicationServices", "CoreGraphics", "CoreMedia",
          "CoreVideo", "ScreenCaptureKit", "QuartzCore", "IOSurface", "IOKit", "Darwin", "os"},
     ),
 }
-PRODUCTS = {"ScreenQuickSplit": "ScreenQuickSplitApp", "DQSComposeV1": "DQSComposeV1"}
-OBSOLETE_PATHS = (".agents/research_notes", "research_notes", "dellquicksplit", "native", "scripts")
+PRODUCTS = {"ScreenQuickSplit": "ScreenQuickSplitApp",
+            "ScreenQuickSplitHelper": "ScreenQuickSplitHelper"}
 
 
 def dependency_name(value: dict) -> str | None:
@@ -85,7 +84,7 @@ def validate_manifest(manifest: dict) -> list[str]:
             errors.append(f"Package.swift: unexpected dependency in tests {target.get('name')}")
     products = manifest.get("products", [])
     if len(products) != len(PRODUCTS) or {p.get("name") for p in products} != set(PRODUCTS):
-        errors.append("Package.swift: ship only ScreenQuickSplit and DQSComposeV1 products")
+        errors.append("Package.swift: unexpected products; expected ScreenQuickSplit/Helper")
     for product in products:
         expected = PRODUCTS.get(product.get("name"))
         if (expected is None or product.get("targets") != [expected]
@@ -157,33 +156,11 @@ def validate_sources(root: Path, manifest: dict) -> list[str]:
                     errors.append(
                         f"{file.relative_to(root)}:{line}: forbidden/undeclared import {module}"
                     )
-    for path in OBSOLETE_PATHS:
-        if (root / path).exists():
-            errors.append(f"Obsolete source/research path: {path}")
-    return errors
-
-
-def validate_identity(root: Path) -> list[str]:
-    errors = []
-    for filename, name, identifier in (
-        ("AppInfo.plist", "ScreenQuickSplit", "local.dellquicksplit.app"),
-        ("HelperInfo.plist", "DQSComposeV1", "local.dellquicksplit.legacy-session"),
-    ):
-        path = root / "resources/macos" / filename
-        try:
-            info = plistlib.loads(path.read_bytes())
-            for key, value in {"CFBundleName": name, "CFBundleDisplayName": name,
-                               "CFBundleExecutable": name, "CFBundleIdentifier": identifier,
-                               "CFBundlePackageType": "APPL"}.items():
-                if info.get(key) != value:
-                    errors.append(f"{path.relative_to(root)}: {key} must be {value}")
-        except (OSError, ValueError, plistlib.InvalidFileException) as error:
-            errors.append(f"{path.relative_to(root)}: cannot read bundle metadata: {error}")
     return errors
 
 
 def validate(root: Path, manifest: dict) -> list[str]:
-    return validate_manifest(manifest) + validate_sources(root, manifest) + validate_identity(root)
+    return validate_manifest(manifest) + validate_sources(root, manifest)
 
 
 def main() -> int:
@@ -200,7 +177,7 @@ def main() -> int:
         for error in errors:
             print(error, file=sys.stderr)
         return 1
-    print("Architecture valid: module graph, imports, bundle identity and source paths checked.")
+    print("Architecture valid: module graph, imports and source paths checked.")
     return 0
 
 

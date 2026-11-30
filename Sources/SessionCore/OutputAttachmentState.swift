@@ -1,9 +1,9 @@
 import Foundation
 
 /// Cleanup obligations outlive failed/uncertain setter returns. No display APIs here.
-/// The legacy selector is a process name, so this is a constrained source-set lease,
+/// The output selector is a process name, so this is a constrained source-set lease,
 /// not a server-issued exact-window authorization token.
-public struct LegacyBindingIdentity: Equatable {
+public struct OutputBindingIdentity: Equatable {
     public let display: UInt32
     public let serial: UInt32
     public let window: UInt32
@@ -14,7 +14,7 @@ public struct LegacyBindingIdentity: Equatable {
     }
 }
 
-public struct LegacyBindingObservation {
+public struct OutputBindingObservation {
     public var identityMatches: Bool
     public var sourceIsExclusive: Bool
     public var independent: Bool?
@@ -40,8 +40,8 @@ public struct LegacyBindingObservation {
     }
 }
 
-public struct LegacyAttachmentState {
-    public private(set) var identity: LegacyBindingIdentity?
+public struct OutputAttachmentState {
+    public private(set) var identity: OutputBindingIdentity?
     public private(set) var roleMayBeChanged = false
     public private(set) var presentationMayBeChanged = false
     public private(set) var nameMayBeChanged = false
@@ -53,9 +53,9 @@ public struct LegacyAttachmentState {
         roleMayBeChanged || presentationMayBeChanged || nameMayBeChanged
     }
 
-    public mutating func begin(_ next: LegacyBindingIdentity) throws {
+    public mutating func begin(_ next: OutputBindingIdentity) throws {
         guard identity == nil, !cleanupPending else {
-            throw SplitError("Release the previous legacy attachment before acquiring another.")
+            throw SplitError("Release the previous output attachment before acquiring another.")
         }
         identity = next
         attachCompleted = false
@@ -65,29 +65,29 @@ public struct LegacyAttachmentState {
     public mutating func attemptingName() { nameMayBeChanged = true }
     public mutating func attemptingPresentation() { presentationMayBeChanged = true }
 
-    public mutating func confirmAttach(_ observed: LegacyBindingObservation) throws {
+    public mutating func confirmAttach(_ observed: OutputBindingObservation) throws {
         guard identity != nil, roleMayBeChanged, nameMayBeChanged,
               presentationMayBeChanged, observed.bound else {
-            throw SplitError("Legacy output and exclusive carrier state were not confirmed.")
+            throw SplitError("Output and exclusive carrier state were not confirmed.")
         }
         attachCompleted = true
     }
 
-    public func isBound(_ observed: LegacyBindingObservation) -> Bool {
+    public func isBound(_ observed: OutputBindingObservation) -> Bool {
         attachCompleted && identity != nil && observed.bound
     }
 
     public mutating func presentationDisabled(status: Int32, readback: Bool?) throws {
         attachCompleted = false
         guard status == 0, readback == false else {
-            throw SplitError("Legacy presentation disable was not verified; cleanup remains pending.")
+            throw SplitError("Output presentation disable was not verified; cleanup remains pending.")
         }
         presentationMayBeChanged = false
     }
 
     public mutating func nameCleared() { nameMayBeChanged = false }
 
-    public mutating func roleRestored(status: Int32, observed: LegacyBindingObservation) throws {
+    public mutating func roleRestored(status: Int32, observed: OutputBindingObservation) throws {
         guard !presentationMayBeChanged, !nameMayBeChanged,
               status == 0, observed.restored else {
             throw SplitError("Extended-display role was not restored; keep the carrier and retry release.")
@@ -95,15 +95,15 @@ public struct LegacyAttachmentState {
         roleMayBeChanged = false
     }
 
-    public mutating func finishRelease(_ observed: LegacyBindingObservation) throws {
+    public mutating func finishRelease(_ observed: OutputBindingObservation) throws {
         guard !cleanupPending, observed.restored else {
-            throw SplitError("Legacy attachment cleanup is incomplete.")
+            throw SplitError("Output attachment cleanup is incomplete.")
         }
         identity = nil
         attachCompleted = false
     }
 
-    public mutating func finishExternalRelease(_ observed: LegacyBindingObservation) throws {
+    public mutating func finishExternalRelease(_ observed: OutputBindingObservation) throws {
         guard observed.relinquished else {
             throw SplitError("External output handoff is not verified; cleanup remains pending.")
         }

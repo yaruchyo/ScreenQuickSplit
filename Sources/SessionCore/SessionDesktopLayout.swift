@@ -80,6 +80,14 @@ public struct SessionDesktopLayout: Equatable {
         let old = rect(role), new = next.rect(role)
         return frame.offsetBy(dx: new.minX - old.minX, dy: new.minY - old.minY)
     }
+
+    /// Growing a desktop at the same origin needs no mandatory window moves.
+    /// A disappearing Private desktop, shrink or origin change needs verification.
+    public func requiresWindowRelocation(_ role: SessionDesktopRole, to next: SessionDesktopLayout) -> Bool {
+        let old = rect(role), new = next.rect(role)
+        return (role == .privateDesktop && mode == .split && next.mode == .full) ||
+            old.origin != new.origin || new.width < old.width || new.height < old.height
+    }
 }
 
 public struct SessionLayoutMemory {

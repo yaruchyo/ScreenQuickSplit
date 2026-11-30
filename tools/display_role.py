@@ -21,7 +21,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-STATE = Path.home() / "Library/Application Support/DellQuickSplit/setup/display-role"
+STATE = Path.home() / "Library/Application Support/ScreenQuickSplit/setup/display-role"
 TARGET = Path(
     "/Library/Displays/Contents/Resources/Overrides/DisplayVendorID-10ac/DisplayProductID-a243"
 )

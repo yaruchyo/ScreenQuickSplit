@@ -68,7 +68,7 @@ protocol StatusDiagnostics { func record(_ state: SessionViewState) }
 /// Disk work is serialized off the main actor, only on semantic transitions.
 /// In particular, the regular status poll never fsyncs or rewrites identical state.
 final class FileStatusDiagnostics: StatusDiagnostics, @unchecked Sendable {
-    private let queue = DispatchQueue(label: "local.dellquicksplit.app.diagnostics", qos: .utility)
+    private let queue = DispatchQueue(label: "local.screenquicksplit.app.diagnostics", qos: .utility)
     private let url: URL
     init(directory: URL) { url = directory.appendingPathComponent("session-status.json") }
     @MainActor func record(_ state: SessionViewState) {
@@ -168,7 +168,7 @@ final class SessionStore {
         guard client.pending == nil else { return }
         if !client.running {
             guard !unexpectedExit else {
-                transportError = "The renderer exited without confirmed cleanup. Check the displays before reopening ScreenQuickSplit."
+            transportError = "The renderer exited without confirmed cleanup. Check the displays before reopening \(ProductIdentity.name)."
                 publish(); return
             }
             client.start(); return
@@ -277,7 +277,9 @@ final class SessionStore {
             cancelActivation(); publish(); return
         }
         operation = command == .status ? nil : command
-        if command != .status { commandError = nil; transportError = nil }
+        if command != .status && !(command == .quit && restarting) {
+            commandError = nil; transportError = nil
+        }
         transientMessage = preparation != nil ? "Preparing split…" : "Native session: \(command.rawValue)…"
     }
 
@@ -311,7 +313,7 @@ final class SessionStore {
         if selected == nil, serial == nil, next.monitors.count == 1 { selected = next.monitors[0] }
         if command == .status && !next.rendererRestartRequired { restarting = false }
         if let failure = next.failure { commandError = failure }
-        else if command != .status { commandError = nil }
+        else if command != .status && !(command == .quit && restarting) { commandError = nil }
 
         // Captured monitor identity includes display ID and serial. Replugging the
         // same serial with a fresh endpoint still cancels its old enable intent.
@@ -413,14 +415,14 @@ final class SessionStore {
         if let error = commandError, let transportError { message = "\(error)\n\(transportError)" }
         else if let error = transportError ?? commandError { message = error }
         else if let transientMessage { message = transientMessage }
-        else if !connected { message = "Connecting to DQSComposeV1…" }
+        else if !connected { message = "Connecting to \(ProductIdentity.helperDisplayName)…" }
         else if reply?.attachmentAvailable == false {
             message = reply?.message ?? "Output attachment is unavailable on this macOS build."
         }
         else if !permissions {
             let missing = [reply?.accessibility == true ? nil : "Accessibility",
                            reply?.screenRecording == true ? nil : "Screen Recording"].compactMap { $0 }.joined(separator: " and ")
-            message = "DQSComposeV1 needs \(missing) access. Grant permissions, then choose Restart / recheck."
+            message = "\(ProductIdentity.helperDisplayName) needs \(missing) access. Grant permissions, then choose Restart / recheck."
         } else if selected == nil { message = "Connect the selected Dell monitor to continue." }
         else if !retained { message = "Turn on Presentation mode to prepare automatically and split the Dell." }
         else { message = reply?.message ?? "Session not verified." }

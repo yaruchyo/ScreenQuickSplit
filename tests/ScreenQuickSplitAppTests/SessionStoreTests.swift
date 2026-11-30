@@ -262,6 +262,14 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertEqual(store.state.message, "Restoration still pending")
         store.poll(); try client.respond(["resources_retained": true])
         XCTAssertEqual(store.state.message, "Restoration still pending")
+        store.poll(); try client.respond(["renderer_restart_required": true,
+            "fault": "Mail inspection failed. Native desktops restored."])
+        XCTAssertEqual(client.commands.last, .quit)
+        try client.respond(); client.exit(); try client.respond()
+        XCTAssertTrue(store.state.canToggle)
+        XCTAssertEqual(store.state.message, "Mail inspection failed. Native desktops restored.")
+        store.setPresentationEnabled(true)
+        XCTAssertFalse(store.state.error)
     }
 
     @MainActor func testQuitWhileRendererRestartAwaitsExitDoesNotLaunchReplacement() throws {
@@ -279,7 +287,7 @@ final class SessionStoreTests: XCTestCase {
     @MainActor func testInstallationCheckIsStatusThenQuitAndReportsExit() throws {
         let client = FakeClient(); client.automaticallyRespond = true
         var report: [String: Any] = [:]
-        let check = InstallationCheck(client: client, helper: URL(fileURLWithPath: "/missing/DQSComposeV1.app"),
+        let check = InstallationCheck(client: client, helper: URL(fileURLWithPath: "/missing/Screen Quick Split Helper.app"),
                                       timeout: 1, output: { report = $0 })
         XCTAssertEqual(check.run(), 0)
         XCTAssertEqual(client.commands, [.status, .quit])
@@ -305,18 +313,10 @@ final class SessionStoreTests: XCTestCase {
         withExtendedLifetime(lock) {}
     }
 
-    @MainActor func testLaunchServicesArgumentsRetainHelperIdentityAndPipeDirections() {
-        let bundle = URL(fileURLWithPath: "/build/ScreenQuickSplit.app/Contents/Helpers/DQSComposeV1.app")
-        let directory = URL(fileURLWithPath: "/private/ipc-test")
-        XCTAssertEqual(FIFOEngine.arguments(bundle: bundle, directory: directory),
-            ["-W", "-n", "-g", "-i", "/private/ipc-test/input.pipe", "-o", "/private/ipc-test/output.pipe",
-             "--stderr", "/dev/null", bundle.path])
-    }
-
     @MainActor func testFIFOReaderCorrelatesFragmentedRepliesBeforeObservedExit() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("sqs-fifo-test-\(UUID().uuidString)")
-        let bundle = directory.appendingPathComponent("DQSComposeV1.app")
-        let binary = bundle.appendingPathComponent("Contents/MacOS/DQSComposeV1")
+        let bundle = directory.appendingPathComponent("Screen Quick Split Helper.app")
+        let binary = bundle.appendingPathComponent("Contents/MacOS/ScreenQuickSplitHelper")
         try FileManager.default.createDirectory(at: binary.deletingLastPathComponent(), withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         try Data("#!/bin/sh\nexit 0\n".utf8).write(to: binary)
@@ -328,6 +328,9 @@ final class SessionStoreTests: XCTestCase {
         exec /usr/bin/python3 - "$@" <<'PY'
         import json, os, sys
         args = sys.argv[1:]
+        # Require background, independent LaunchServices ownership and exit tracking.
+        assert all(flag in args for flag in ('-W', '-n', '-g'))
+        assert os.path.isdir(args[-1])
         incoming = os.open(args[args.index('-i') + 1], os.O_RDONLY)
         outgoing = os.open(args[args.index('-o') + 1], os.O_WRONLY)
         with os.fdopen(incoming) as stream:

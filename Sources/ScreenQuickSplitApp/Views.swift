@@ -56,7 +56,7 @@ struct MainView: View {
             }
             Divider()
             VStack(alignment: .leading, spacing: 5) {
-                Text("Share ‘ScreenQuickSplit Presentation’ in your meeting app.")
+                Text("Share ‘\(ProductIdentity.presentationName)’ in your meeting app.")
                 Text("Keep the monitor’s PIP/PBP off. Release the native session to restore ordinary desktops.")
                 Text("\(ProductIdentity.name) \(ProductIdentity.version) · \(state.phase) · Panel latency unverified")
             }.font(.caption).foregroundStyle(.secondary)
@@ -115,10 +115,10 @@ struct SettingsView: View {
         Form {
             Section("Display") {
                 MonitorPicker(store: store)
-                Text("The selected monitor is saved in the existing DellQuickSplit settings directory.")
+                Text("Your selected monitor is saved in \(ProductIdentity.name) settings.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            Section("DQSComposeV1 permissions") {
+            Section("\(ProductIdentity.helperDisplayName) permissions") {
                 permission("Accessibility", granted: store.state.accessibility)
                 permission("Screen Recording", granted: store.state.screenRecording)
                 HStack {
@@ -131,7 +131,7 @@ struct SettingsView: View {
             Section("Session") {
                 LabeledContent("Phase", value: store.state.phase)
                 LabeledContent("Attachment", value: store.state.attachment)
-                LabeledContent("Renderer", value: ProductIdentity.helperName)
+                LabeledContent("Renderer", value: ProductIdentity.helperDisplayName)
                 Text(store.state.message).foregroundStyle(store.state.error ? .red : .secondary)
             }
         }

@@ -1,4 +1,4 @@
-#import "LegacyBridge.h"
+#import "ScreenQuickSplitOutputBridge.h"
 #import <AppKit/AppKit.h>
 #import <CommonCrypto/CommonDigest.h>
 #import <dlfcn.h>
@@ -8,7 +8,7 @@
 #import <sys/sysctl.h>
 
 // Exported entry points only. Addresses in research are never called directly.
-// Pinned to the image bytes used by the physically confirmed 09 experiment.
+// Pinned to the reviewed image bytes for this output provider.
 typedef int32_t (*Connection)(void);
 typedef int32_t (*Begin)(void **);
 typedef int32_t (*Independent)(void *, uint32_t, bool);
@@ -18,7 +18,7 @@ typedef void (*AppName)(int32_t, uint32_t, const char *);
 typedef int32_t (*Present)(int32_t, uint32_t, bool);
 typedef bool (*IsPresent)(uint32_t);
 
-@interface NSObject (DQSLegacyReadback)
+@interface NSObject (ScreenQuickSplitOutputReadback)
 + (id)sharedMgr;
 - (NSArray *)independentOutputDisplays;
 - (NSArray *)displays;
@@ -28,7 +28,10 @@ typedef bool (*IsPresent)(uint32_t);
 
 static void *sky;
 static BOOL verified;
-static const char *rendererName = "DQSComposeV1";
+static const char *rendererName = "ScreenQuickSplitHelper";
+// WindowServer attributes windows to the bundle display name, not its executable.
+// Keep these distinct; the carrier selector uses the observed owner name.
+static const char *rendererWindowOwner = "Screen Quick Split Helper";
 static NSString *hex(const unsigned char *bytes, NSUInteger length) {
     NSMutableString *result = [NSMutableString string];
     for (NSUInteger i = 0; i < length; i++) [result appendFormat:@"%02x", bytes[i]];
@@ -42,12 +45,12 @@ static id manager(void) {
     return library && [type respondsToSelector:@selector(sharedMgr)] ? [type sharedMgr] : nil;
 }
 
-NSDictionary *DQSLegacyPreflight(void) {
+NSDictionary *ScreenQuickSplitOutputPreflight(void) {
     verified = NO;
     @try {
         char build[128] = {0}; size_t size = sizeof(build);
         if (sysctlbyname("kern.osversion", build, &size, NULL, 0) || strcmp(build, "26B131"))
-            return @{@"available": @NO, @"error": @"Legacy provider requires reviewed macOS build 26B131."};
+            return @{@"available": @NO, @"error": @"Output provider requires reviewed macOS build 26B131."};
         sky = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/SkyLight", RTLD_NOW);
         void *core = dlopen("/System/Library/Frameworks/CoreDisplay.framework/Versions/A/CoreDisplay", RTLD_NOW);
         if (!sky || !core) return @{@"available": @NO, @"error": @"Output frameworks unavailable."};
@@ -84,15 +87,17 @@ NSDictionary *DQSLegacyPreflight(void) {
         for (NSUInteger i = 0; i < sizeof(exports) / sizeof(exports[0]); i++) {
             const void *function = dlsym(sky, exports[i].name);
             unsigned char digest[CC_SHA256_DIGEST_LENGTH];
-            if (!function) return @{@"available": @NO, @"error": @"Missing legacy output export."};
+            if (!function) return @{@"available": @NO, @"error": @"Missing output export."};
             CC_SHA256(function, exports[i].length, digest);
             if (![hex(digest, sizeof(digest)) isEqual:@(exports[i].hash)])
-                return @{@"available": @NO, @"error": @"Legacy output code differs from reviewed bytes."};
+                return @{@"available": @NO, @"error": @"Output code differs from reviewed bytes."};
         }
         char actual[PROC_PIDPATHINFO_MAXSIZE] = {0};
         if (proc_name(getpid(), actual, sizeof(actual)) <= 0 || strcmp(actual, rendererName) ||
-            ![NSProcessInfo.processInfo.processName isEqual:@(rendererName)])
-            return @{@"available": @NO, @"error": @"Launch the isolated DQSComposeV1 helper."};
+            ![NSProcessInfo.processInfo.processName isEqual:@(rendererName)] ||
+            ![[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleDisplayName"]
+                isEqual:@(rendererWindowOwner)])
+            return @{@"available": @NO, @"error": @"Launch the isolated Screen Quick Split Helper."};
         id mgr = manager();
         if (![mgr respondsToSelector:@selector(independentOutputDisplays)] ||
             ![mgr respondsToSelector:@selector(displays)])
@@ -102,7 +107,7 @@ NSDictionary *DQSLegacyPreflight(void) {
                  @"verified_exports": @8, @"selection": @"exclusive-process-window-set",
                  @"product_acceptance_verified": @NO};
     } @catch (NSException *error) {
-        return @{@"available": @NO, @"error": error.reason ?: @"Legacy preflight failed."};
+        return @{@"available": @NO, @"error": error.reason ?: @"Output preflight failed."};
     }
 }
 
@@ -130,18 +135,18 @@ static BOOL sourceExclusive(CGWindowID expected) {
     for (NSDictionary *window in windows) {
         pid_t pid = [window[(id)kCGWindowOwnerPID] intValue];
         NSString *name = window[(id)kCGWindowOwnerName];
-        if ([name isEqual:@(rendererName)] && pid != getpid()) { valid = NO; break; }
+        if ([name isEqual:@(rendererWindowOwner)] && pid != getpid()) { valid = NO; break; }
         if (pid == getpid()) {
             owned++;
             if ([window[(id)kCGWindowNumber] unsignedIntValue] != expected ||
-                ![name isEqual:@(rendererName)]) { valid = NO; break; }
+                ![name isEqual:@(rendererWindowOwner)]) { valid = NO; break; }
         }
     }
     CFRelease(raw);
     return valid && owned == 1 && expected != 0;
 }
 
-NSDictionary *DQSLegacyObserve(CGDirectDisplayID display, uint32_t serial, CGWindowID window) {
+NSDictionary *ScreenQuickSplitOutputObserve(CGDirectDisplayID display, uint32_t serial, CGWindowID window) {
     if (!verified) return @{@"known": @NO};
     @try {
         BOOL identity = display != 0 && serial != 0 && CGDisplayVendorNumber(display) == 0x10ac &&
@@ -175,7 +180,7 @@ NSDictionary *DQSLegacyObserve(CGDirectDisplayID display, uint32_t serial, CGWin
     } @catch (NSException *error) { return @{@"known": @NO}; }
 }
 
-int32_t DQSLegacySetIndependent(CGDirectDisplayID display, BOOL enabled) {
+int32_t ScreenQuickSplitOutputSetIndependent(CGDirectDisplayID display, BOOL enabled) {
     if (!verified || !display) return -1;
     void *config = NULL;
     int32_t status = ((Begin)dlsym(sky, "SLSBeginDisplayConfiguration"))(&config);
@@ -185,15 +190,15 @@ int32_t DQSLegacySetIndependent(CGDirectDisplayID display, BOOL enabled) {
     return ((Complete)dlsym(sky, "SLSCompleteDisplayConfigurationWithOption"))(config, 1);
 }
 
-BOOL DQSLegacySelectOwnProcess(CGDirectDisplayID display, BOOL enabled) {
+BOOL ScreenQuickSplitOutputSelectOwnProcess(CGDirectDisplayID display, BOOL enabled) {
     if (!verified || !display) return NO;
     int32_t connection = ((Connection)dlsym(sky, "SLSMainConnectionID"))();
     if (!connection) return NO;
-    ((AppName)dlsym(sky, "SLSSetPresentationDisplayApp"))(connection, display, enabled ? rendererName : "");
+    ((AppName)dlsym(sky, "SLSSetPresentationDisplayApp"))(connection, display, enabled ? rendererWindowOwner : "");
     return YES; // Only confirms submission of a void-like call, not its effect.
 }
 
-int32_t DQSLegacySetPresentation(CGDirectDisplayID display, BOOL enabled) {
+int32_t ScreenQuickSplitOutputSetPresentation(CGDirectDisplayID display, BOOL enabled) {
     if (!verified || !display) return -1;
     int32_t connection = ((Connection)dlsym(sky, "SLSMainConnectionID"))();
     if (!connection) return -1;

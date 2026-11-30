@@ -1,7 +1,7 @@
 import os
 
 enum RendererTrace {
-    static let logger = Logger(subsystem: "local.dellquicksplit.legacy-session", category: "renderer")
+    static let logger = Logger(subsystem: "local.screenquicksplit.helper", category: "renderer")
     static let signposter = OSSignposter(logger: logger)
 
     static func begin(_ name: StaticString) -> OSSignpostIntervalState {

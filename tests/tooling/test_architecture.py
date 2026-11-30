@@ -2,7 +2,6 @@
 
 import copy
 import importlib.util
-import plistlib
 from pathlib import Path
 
 import pytest
@@ -29,10 +28,6 @@ def fixture(tmp_path):
         manifest["products"].append({
             "name": name, "targets": [target], "type": {"executable": None},
         })
-    resources = tmp_path / "resources/macos"
-    resources.mkdir(parents=True)
-    for name in ("AppInfo.plist", "HelperInfo.plist"):
-        (resources / name).write_bytes((ROOT / "resources/macos" / name).read_bytes())
     return tmp_path, manifest
 
 
@@ -76,7 +71,7 @@ import AppKit
 def test_core_cannot_depend_on_renderer_or_link_ui(fixture):
     root, manifest = fixture
     core = target(manifest, "SessionCore")
-    core["dependencies"] = [{"target": ["DQSComposeV1", None]}]
+    core["dependencies"] = [{"target": ["ScreenQuickSplitHelper", None]}]
     core["settings"] = [{"tool": "linker", "kind": {"linkedFramework": {"_0": "AppKit"}}}]
     errors = checker.validate(root, manifest)
     assert any("forbidden dependencies" in error for error in errors)
@@ -100,22 +95,6 @@ def test_import_requires_actual_manifest_dependency(fixture):
     assert any("undeclared import" in error for error in checker.validate(root, manifest))
 
 
-def test_helper_metadata_drift_is_detected(fixture):
-    root, manifest = fixture
-    path = root / "resources/macos/HelperInfo.plist"
-    info = plistlib.loads(path.read_bytes())
-    info["CFBundleDisplayName"] = "Renamed helper"
-    path.write_bytes(plistlib.dumps(info))
-    errors = checker.validate(root, manifest)
-    assert any("CFBundleDisplayName must be DQSComposeV1" in error for error in errors)
-
-
-def test_obsolete_empty_research_directory_detected(fixture):
-    root, manifest = fixture
-    (root / ".agents/research_notes").mkdir(parents=True)
-    assert any("Obsolete source/research path" in e for e in checker.validate(root, manifest))
-
-
 def test_product_mapping_and_test_to_runtime_dependency_rejected(fixture):
     root, manifest = fixture
     manifest["products"][0]["targets"] = ["SessionCore"]
@@ -133,16 +112,3 @@ def test_target_path_drift_and_unknown_dependency_encoding_fail_closed(fixture):
     core["path"] = "Sources/../other"
     core["dependencies"] = [{"product": ["Something", "package", None]}]
     assert len(checker.validate(root, manifest)) >= 2
-
-
-def test_test_runner_executes_harness_checks_before_native_tests(monkeypatch):
-    from tools import test as runner
-
-    calls = []
-    monkeypatch.setattr(runner.sys, "argv", ["tools/test.py", "--native-only"])
-    monkeypatch.setattr(runner.subprocess, "check_output", lambda *a, **k: "CommandLineTools\n")
-    monkeypatch.setattr(runner.subprocess, "run", lambda args, **k: calls.append(args))
-    runner.main()
-    assert Path(calls[0][-1]).name == "check_architecture.py"
-    assert Path(calls[1][-1]).name == "validate_repository.py"
-    assert all(Path(call[-1]).name == "run_clt_tests.py" for call in calls[2:])

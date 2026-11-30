@@ -1,12 +1,17 @@
 import Foundation
 
 public enum ProductIdentity {
-    public static let name = "ScreenQuickSplit"
-    public static let version = "0.4.0"
-    public static let build = "4"
-    public static let applicationID = "local.dellquicksplit.app"
-    public static let helperName = "DQSComposeV1"
-    public static let helperID = "local.dellquicksplit.legacy-session"
+    public static let name = "Screen Quick Split"
+    public static let bundleName = "Screen Quick Split.app"
+    public static let presentationName = "Screen Quick Split Presentation"
+    public static let privateName = "Screen Quick Split Private"
+    public static let version = "0.5.2"
+    public static let build = "8"
+    public static let applicationID = "local.screenquicksplit.app"
+    public static let helperName = "ScreenQuickSplitHelper"
+    public static let helperDisplayName = "Screen Quick Split Helper"
+    public static let helperBundleName = "Screen Quick Split Helper.app"
+    public static let helperID = "local.screenquicksplit.helper"
 }
 
 public enum SessionCommand: String, Codable, Sendable {

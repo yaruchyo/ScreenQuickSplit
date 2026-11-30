@@ -2,6 +2,7 @@ import AppKit
 import CoreGraphics
 import SessionCore
 import OutputBridge
+import ScreenQuickSplitProtocol
 
 let virtualVendor: UInt32 = 0xD051
 
@@ -94,6 +95,7 @@ struct PhysicalConfiguration {
 
 @MainActor
 final class VirtualDesktop {
+    private static let eventQueue = DispatchQueue(label: "local.screenquicksplit.virtual-display-events")
     let display: CGVirtualDisplay
     let width: Int
     let name: String
@@ -103,7 +105,8 @@ final class VirtualDesktop {
     static func checkRuntime() throws {
         let required: [String: [String]] = [
             "CGVirtualDisplayDescriptor": ["setName:", "setQueue:", "setMaxPixelsWide:",
-                "setMaxPixelsHigh:", "setSizeInMillimeters:", "setVendorID:", "setProductID:", "setSerialNum:"],
+                "setMaxPixelsHigh:", "setSizeInMillimeters:", "setVendorID:", "setProductID:", "setSerialNum:",
+                "setWhitePoint:", "setRedPrimary:", "setGreenPrimary:", "setBluePrimary:"],
             "CGVirtualDisplay": ["initWithDescriptor:", "applySettings:", "displayID"],
             "CGVirtualDisplaySettings": ["setModes:", "setHiDPI:"],
             "CGVirtualDisplayMode": ["initWithWidth:height:refreshRate:"]
@@ -116,19 +119,27 @@ final class VirtualDesktop {
         }
     }
 
-    init(index: Int, supportsFullWidth: Bool = false, identityOffset: UInt32 = 0,
+    init(index: Int, supportsFullWidth: Bool = false,
          refreshRate: SessionRefreshRate) throws {
         width = Geometry.widths[index]
-        name = index == 0 ? "ScreenQuickSplit Presentation" : "ScreenQuickSplit Private"
+        name = index == 0 ? ProductIdentity.presentationName : ProductIdentity.privateName
         let descriptor = CGVirtualDisplayDescriptor()
         descriptor.name = name
-        descriptor.queue = DispatchQueue.main
+        descriptor.queue = Self.eventQueue
+        // Explicit SDR chromaticities; avoid underspecified colour metadata during
+        // virtual-display registration. IOSurfaces still use SCK's colour handling.
+        descriptor.whitePoint = CGPoint(x: 0.3127, y: 0.3290)
+        descriptor.redPrimary = CGPoint(x: 0.64, y: 0.33)
+        descriptor.greenPrimary = CGPoint(x: 0.30, y: 0.60)
+        descriptor.bluePrimary = CGPoint(x: 0.15, y: 0.06)
         descriptor.maxPixelsWide = UInt32(supportsFullWidth ? 3440 : width)
         descriptor.maxPixelsHigh = UInt32(Geometry.height)
         descriptor.sizeInMillimeters = CGSize(width: Double(width) * 0.2325, height: 334.8)
         descriptor.vendorID = virtualVendor
-        descriptor.productID = UInt32(width) + identityOffset
-        descriptor.serialNum = identityOffset + UInt32(index + 1)
+        // Persistent monitor identity, distinct per role and stable across helper
+        // launches and Full/Split. Random IDs accumulate ICC profiles in ColorSync.
+        descriptor.productID = 0x5351 + UInt32(index)
+        descriptor.serialNum = UInt32(index + 1)
         guard let created = CGVirtualDisplay(descriptor: descriptor) else {
             throw SplitError("macOS refused to create \(name).")
         }

@@ -11,7 +11,7 @@ enum ScreenQuickSplitMain {
         }
         if arguments == ["--help"] || arguments == ["-h"] {
             print("""
-            ScreenQuickSplit — native macOS menu-bar application
+            \(ProductIdentity.name) — native macOS menu-bar application
             Usage: ScreenQuickSplit [--version | --check-installation | --help]
               --check-installation  Launch the bundled renderer, read status, then quit.
                                     Does not prepare or change the display topology.
@@ -42,7 +42,7 @@ enum ScreenQuickSplitMain {
             if arguments == ["--check-installation"] {
                 InstallationCheck.printFailure(error.localizedDescription)
             } else {
-                FileHandle.standardError.write(Data("ScreenQuickSplit: \(error.localizedDescription)\n".utf8))
+                FileHandle.standardError.write(Data("\(ProductIdentity.name): \(error.localizedDescription)\n".utf8))
                 if let running = NSRunningApplication.runningApplications(withBundleIdentifier: ProductIdentity.applicationID)
                     .first(where: { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }) {
                     running.activate(options: [.activateAllWindows])

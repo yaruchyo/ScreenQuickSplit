@@ -102,7 +102,7 @@ def measure(bundle: Path, pids: set[int], duration: float, interval: float) -> d
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--bundle", type=Path, default=Path("/Applications/ScreenQuickSplit.app"))
+    parser.add_argument("--bundle", type=Path, default=Path("/Applications/Screen Quick Split.app"))
     parser.add_argument(
         "--pid",
         action="append",

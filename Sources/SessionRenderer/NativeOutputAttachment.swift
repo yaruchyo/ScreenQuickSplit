@@ -4,7 +4,7 @@ import SessionCore
 /// A fresh source/destination inventory, reusable only within one synchronous
 /// decision. The raw fields are retained for the unchanged v1 diagnostic payload.
 struct AttachmentSnapshot {
-    var identity: LegacyBindingIdentity?
+    var identity: OutputBindingIdentity?
     var bound: Bool
     var detail: [String: Any]
 

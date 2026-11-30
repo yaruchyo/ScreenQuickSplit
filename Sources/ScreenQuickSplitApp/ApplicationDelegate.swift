@@ -63,7 +63,8 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         let menu = NSMenu()
         let appItem = NSMenuItem()
         let appMenu = NSMenu(title: ProductIdentity.name)
-        appMenu.addItem(withTitle: "About ScreenQuickSplit", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        let about = appMenu.addItem(withTitle: "About \(ProductIdentity.name)", action: #selector(showAbout), keyEquivalent: "")
+        about.target = self
         appMenu.addItem(.separator())
         let settings = appMenu.addItem(withTitle: "Settings…", action: #selector(showSettings), keyEquivalent: ",")
         settings.target = self
@@ -73,12 +74,12 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         presentation.target = self
         presentationCommand = presentation
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "Hide ScreenQuickSplit", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
-        appMenu.addItem(withTitle: "Quit ScreenQuickSplit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: "Hide \(ProductIdentity.name)", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        appMenu.addItem(withTitle: "Quit \(ProductIdentity.name)", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu; menu.addItem(appItem)
         let windowItem = NSMenuItem()
         let windowMenu = NSMenu(title: "Window")
-        let show = windowMenu.addItem(withTitle: "Show ScreenQuickSplit", action: #selector(showMainWindow), keyEquivalent: "0")
+        let show = windowMenu.addItem(withTitle: "Show \(ProductIdentity.name)", action: #selector(showMainWindow), keyEquivalent: "0")
         show.target = self
         windowMenu.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         windowMenu.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
@@ -109,14 +110,14 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         [title, statusLabel, presentationSwitch, progress].forEach(row.addSubview)
         let control = NSMenuItem(); control.view = row; menu.addItem(control)
         menu.addItem(.separator())
-        addMenuItem("Show ScreenQuickSplit", action: #selector(showMainWindow), menu: menu)
+        addMenuItem("Show \(ProductIdentity.name)", action: #selector(showMainWindow), menu: menu)
         addMenuItem("Settings…", action: #selector(showSettings), menu: menu)
         menu.addItem(.separator())
         permissionItem = addMenuItem("Grant permissions", action: #selector(grantPermissions), menu: menu)
         recheckItem = addMenuItem("Refresh", action: #selector(recheck), menu: menu)
         releaseItem = addMenuItem("Release native session", action: #selector(releaseSession), menu: menu)
         menu.addItem(.separator())
-        let quit = menu.addItem(withTitle: "Quit ScreenQuickSplit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        let quit = menu.addItem(withTitle: "Quit \(ProductIdentity.name)", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         quit.target = NSApp
         item.menu = menu; statusItem = item
         renderMenu(store.state)
@@ -143,7 +144,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         permissionItem?.isHidden = state.permissionsGranted
         recheckItem?.isEnabled = state.canRecheck
         recheckItem?.title = state.permissionsGranted || state.resourcesRetained ? "Refresh" : "Restart / recheck"
-        statusItem?.button?.toolTip = "ScreenQuickSplit — \(state.headline)"
+        statusItem?.button?.toolTip = "\(ProductIdentity.name) — \(state.headline)"
     }
 
     @objc private func togglePresentation() {
@@ -156,6 +157,10 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     @objc private func grantPermissions() { store.grantPermissions() }
     @objc private func recheck() { store.refresh() }
     @objc private func releaseSession() { store.release() }
+
+    @objc private func showAbout() {
+        NSApp.orderFrontStandardAboutPanel(options: [.applicationName: ProductIdentity.name])
+    }
 
     @objc func showMainWindow() {
         if mainWindow == nil {
@@ -174,7 +179,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         if settingsWindow == nil {
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 440),
                                   styleMask: [.titled, .closable], backing: .buffered, defer: false)
-            window.title = "ScreenQuickSplit Settings"; window.isReleasedWhenClosed = false
+            window.title = "\(ProductIdentity.name) Settings"; window.isReleasedWhenClosed = false
             window.contentView = NSHostingView(rootView: SettingsView(store: store))
             window.center(); settingsWindow = window
         }

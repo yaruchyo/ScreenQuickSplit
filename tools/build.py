@@ -1,4 +1,4 @@
-"""Compile SwiftPM release products and assemble dist/ScreenQuickSplit.app.
+"""Compile SwiftPM release products and assemble dist/Screen Quick Split.app.
 
 Requires macOS Command Line Tools and the configured signing identity. This only
 writes repository build/dist artifacts and never installs or launches the app.
@@ -14,6 +14,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from tools.bundles import (  # noqa: E402
+    APP_BUNDLE_NAME,
     APP_NAME,
     HELPER_NAME,
     helper_path,
@@ -25,7 +26,7 @@ from tools.signing import resolve_signing_identity  # noqa: E402
 
 
 def assemble(bundle: Path, binaries: Path, resources: Path) -> None:
-    """Assemble into a new staging location; no legacy helper or Python runtime is copied."""
+    """Assemble the native app and its helper into a new staging location."""
     for app, executable, metadata in (
         (bundle, APP_NAME, "AppInfo.plist"),
         (helper_path(bundle), HELPER_NAME, "HelperInfo.plist"),
@@ -53,7 +54,7 @@ def release_binaries(output: str, scratch: Path) -> Path:
 
 def build() -> Path:
     signer = resolve_signing_identity()  # Fail before changing any build artifacts.
-    bundle = ROOT / "dist" / f"{APP_NAME}.app"
+    bundle = ROOT / "dist" / APP_BUNDLE_NAME
     scratch = ROOT / "build/swift"
     for path in (bundle, scratch):
         reject_symlink_ancestors(path)

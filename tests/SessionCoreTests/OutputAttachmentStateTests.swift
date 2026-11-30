@@ -1,16 +1,16 @@
 import XCTest
 @testable import SessionCore
 
-final class LegacyAttachmentStateTests: XCTestCase {
-    let identity = LegacyBindingIdentity(display: 4, serial: 123, window: 81, pid: 50)
-    let attached = LegacyBindingObservation(identityMatches: true, sourceIsExclusive: true,
+final class OutputAttachmentStateTests: XCTestCase {
+    let identity = OutputBindingIdentity(display: 4, serial: 123, window: 81, pid: 50)
+    let attached = OutputBindingObservation(identityMatches: true, sourceIsExclusive: true,
         independent: true, presentation: true, isDesktop: false)
-    let extended = LegacyBindingObservation(identityMatches: true, sourceIsExclusive: true,
+    let extended = OutputBindingObservation(identityMatches: true, sourceIsExclusive: true,
         independent: false, presentation: false, isDesktop: true)
 
     func testPartialAcquisitionRetainsCleanupUntilVerifiedInverse() throws {
         for stage in 0..<3 {
-            var state = LegacyAttachmentState()
+            var state = OutputAttachmentState()
             try state.begin(identity); state.attemptingRole()
             if stage >= 1 { state.attemptingName() }
             if stage >= 2 { state.attemptingPresentation() }
@@ -39,7 +39,7 @@ final class LegacyAttachmentStateTests: XCTestCase {
     }
 
     func testExclusiveIdentityAndEveryReadbackRequired() throws {
-        var state = LegacyAttachmentState()
+        var state = OutputAttachmentState()
         try state.begin(identity)
         state.attemptingRole(); state.attemptingName(); state.attemptingPresentation()
         try state.confirmAttach(attached)
@@ -66,7 +66,7 @@ final class LegacyAttachmentStateTests: XCTestCase {
     }
 
     func testExternalMirrorHandoffRequiresNoExtendMutation() throws {
-        var state = LegacyAttachmentState()
+        var state = OutputAttachmentState()
         try state.begin(identity)
         state.attemptingRole(); state.attemptingName(); state.attemptingPresentation()
         try state.confirmAttach(attached)
@@ -82,7 +82,7 @@ final class LegacyAttachmentStateTests: XCTestCase {
     }
 
     func testOnlyMatchingRemovalRetiresDestinationGeneration() throws {
-        var state = LegacyAttachmentState()
+        var state = OutputAttachmentState()
         try state.begin(identity)
         state.attemptingRole(); state.attemptingName(); state.attemptingPresentation()
         try state.confirmAttach(attached)

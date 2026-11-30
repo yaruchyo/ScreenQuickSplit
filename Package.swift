@@ -6,7 +6,7 @@ let package = Package(
     platforms: [.macOS(.v14)],
     products: [
         .executable(name: "ScreenQuickSplit", targets: ["ScreenQuickSplitApp"]),
-        .executable(name: "DQSComposeV1", targets: ["DQSComposeV1"]),
+        .executable(name: "ScreenQuickSplitHelper", targets: ["ScreenQuickSplitHelper"]),
     ],
     targets: [
         .target(name: "ScreenQuickSplitProtocol", path: "Sources/ScreenQuickSplitProtocol"),
@@ -16,7 +16,7 @@ let package = Package(
         .target(name: "OutputBridge", path: "Sources/OutputBridge", publicHeadersPath: "include",
                 linkerSettings: [.linkedFramework("AppKit"), .linkedFramework("CoreGraphics"),
                                  .linkedFramework("Foundation")]),
-        .executableTarget(name: "DQSComposeV1", dependencies: ["SessionCore", "OutputBridge", "ScreenQuickSplitProtocol"],
+        .executableTarget(name: "ScreenQuickSplitHelper", dependencies: ["SessionCore", "OutputBridge", "ScreenQuickSplitProtocol"],
                           path: "Sources/SessionRenderer",
                           linkerSettings: [.linkedFramework("AppKit"), .linkedFramework("ScreenCaptureKit"),
                                            .linkedFramework("CoreGraphics"), .linkedFramework("QuartzCore"),
@@ -28,7 +28,7 @@ let package = Package(
                     path: "tests/ScreenQuickSplitAppTests", exclude: ["run_clt_tests.py"]),
         .testTarget(name: "SessionCoreTests", dependencies: ["SessionCore"],
                     path: "tests/SessionCoreTests", exclude: ["run_clt_tests.py"]),
-        .testTarget(name: "SessionRendererTests", dependencies: ["DQSComposeV1"],
+        .testTarget(name: "SessionRendererTests", dependencies: ["ScreenQuickSplitHelper"],
                     path: "tests/SessionRendererTests", exclude: ["run_clt_tests.py"]),
     ],
     swiftLanguageVersions: [.v5]

@@ -7,7 +7,7 @@ import pytest
 from tools import build, bundles
 
 
-def make_bundle(folder, *, previous=False):
+def make_bundle(folder):
     def application(path, name, identifier):
         binary = path / "Contents/MacOS" / name
         binary.parent.mkdir(parents=True)
@@ -26,10 +26,17 @@ def make_bundle(folder, *, previous=False):
         )
 
     application(folder, bundles.APP_NAME, bundles.APP_BUNDLE_ID)
-    for name, identifier in (
-        bundles.PREVIOUS_HELPERS if previous else bundles.CURRENT_HELPERS
-    ).items():
-        application(bundles.helper_path(folder, name), name, identifier)
+    info_path = folder / "Contents/Info.plist"
+    info = plistlib.loads(info_path.read_bytes())
+    info.update(CFBundleName=bundles.APP_SHORT_NAME, CFBundleDisplayName=bundles.APP_DISPLAY_NAME)
+    info_path.write_bytes(plistlib.dumps(info))
+    for name, identifier in bundles.CURRENT_HELPERS.items():
+        application(bundles.helper_path(folder), name, identifier)
+    info_path = bundles.helper_path(folder) / "Contents/Info.plist"
+    info = plistlib.loads(info_path.read_bytes())
+    info.update(CFBundleName=bundles.HELPER_SHORT_NAME,
+                CFBundleDisplayName=bundles.HELPER_DISPLAY_NAME)
+    info_path.write_bytes(plistlib.dumps(info))
     return folder
 
 
@@ -45,14 +52,6 @@ def no_codesign(monkeypatch):
     return calls
 
 
-def test_only_current_manifest_is_installable_source(tmp_path, no_codesign):
-    bundle = make_bundle(tmp_path / "old.app", previous=True)
-    with pytest.raises(RuntimeError, match="helper manifest"):
-        bundles.validate_bundle(bundle)
-    bundles.validate_bundle(bundle, allow_previous=True)
-    assert len(no_codesign) == 4  # Three helper signatures and the outer deep signature.
-
-
 def test_current_manifest_and_helper_names_are_exact(tmp_path, no_codesign):
     bundle = make_bundle(tmp_path / "new.app")
     bundles.validate_bundle(bundle)
@@ -64,11 +63,11 @@ def test_current_manifest_and_helper_names_are_exact(tmp_path, no_codesign):
         bundles.validate_bundle(bundle)
 
 
-def test_extra_helper_is_rejected_even_for_upgrade_target(tmp_path, no_codesign):
+def test_extra_helper_is_rejected(tmp_path, no_codesign):
     bundle = make_bundle(tmp_path / "new.app")
     (bundle / "Contents/Helpers/Unexpected.app").mkdir()
     with pytest.raises(RuntimeError, match="helper manifest"):
-        bundles.validate_bundle(bundle, allow_previous=True)
+        bundles.validate_bundle(bundle)
 
 
 def test_native_runtime_components_rejected(tmp_path, no_codesign):
@@ -85,17 +84,6 @@ def test_current_bundle_symlinks_rejected(tmp_path, no_codesign):
         bundles.validate_bundle(bundle)
 
 
-def test_previous_internal_alias_allowed_but_escape_rejected(tmp_path, no_codesign):
-    bundle = make_bundle(tmp_path / "old.app", previous=True)
-    alias = bundle / "Contents/alias"
-    alias.symlink_to("Info.plist")
-    bundles.validate_bundle(bundle, allow_previous=True)
-    alias.unlink()
-    alias.symlink_to(tmp_path)
-    with pytest.raises(RuntimeError, match="symlink"):
-        bundles.validate_bundle(bundle, allow_previous=True)
-
-
 def test_assembly_is_native_one_helper_and_keeps_metadata(tmp_path, no_codesign):
     binaries = tmp_path / "bin"
     binaries.mkdir()
@@ -103,12 +91,15 @@ def test_assembly_is_native_one_helper_and_keeps_metadata(tmp_path, no_codesign)
         (binaries / name).write_bytes(b"native test product")
     destination = tmp_path / "staged.app"
     build.assemble(destination, binaries, build.ROOT / "resources/macos")
-    info = bundles.validate_bundle(destination)
-    assert info["CFBundleShortVersionString"] == "0.4.0"
-    assert info["CFBundleVersion"] == "4"
-    assert sorted(path.name for path in (destination / "Contents/Helpers").iterdir()) == [
-        "DQSComposeV1.app",
-    ]
+    bundles.validate_bundle(destination)
+    for app, executable, metadata in (
+        (destination, bundles.APP_NAME, "AppInfo.plist"),
+        (bundles.helper_path(destination), bundles.HELPER_NAME, "HelperInfo.plist"),
+    ):
+        assert (app / "Contents/Info.plist").read_bytes() == (
+            build.ROOT / "resources/macos" / metadata).read_bytes()
+        assert (app / "Contents/MacOS" / executable).read_bytes() == (
+            binaries / executable).read_bytes()
     icon = destination / "Contents/Resources/ScreenQuickSplit.icns"
     assert icon.read_bytes()[:4] == b"icns"
 
@@ -131,8 +122,9 @@ def test_release_products_must_be_beneath_scratch(tmp_path):
 
 
 def test_isolated_build_ignores_installed_app_but_protects_its_output(tmp_path, monkeypatch):
-    bundle = tmp_path / "dist/ScreenQuickSplit.app"
-    running = "/Applications/ScreenQuickSplit.app/Contents/MacOS/ScreenQuickSplit"
+    bundle = tmp_path / "dist" / bundles.APP_BUNDLE_NAME
+    installed = Path("/Applications") / bundles.APP_BUNDLE_NAME
+    running = str(installed / "Contents/MacOS" / bundles.APP_NAME)
     monkeypatch.setattr(
         bundles.subprocess,
         "run",
@@ -140,13 +132,13 @@ def test_isolated_build_ignores_installed_app_but_protects_its_output(tmp_path, 
     )
     bundles.require_bundle_idle(bundle)
     with pytest.raises(RuntimeError, match="Quit the running bundle"):
-        bundles.require_bundle_idle(Path("/Applications/ScreenQuickSplit.app"))
+        bundles.require_bundle_idle(installed)
 
 
-def test_installer_checks_old_and_new_processes(monkeypatch):
+def test_installer_checks_helper_process(monkeypatch):
     def run(command, **kwargs):
-        return subprocess.CompletedProcess(command, 0 if command[-1] == "DQSComposeV1" else 1)
+        return subprocess.CompletedProcess(command, 0 if command[-1] == bundles.HELPER_NAME else 1)
 
     monkeypatch.setattr(bundles.subprocess, "run", run)
-    with pytest.raises(RuntimeError, match="DQSComposeV1 is running"):
+    with pytest.raises(RuntimeError, match="ScreenQuickSplitHelper is running"):
         bundles.require_application_idle()

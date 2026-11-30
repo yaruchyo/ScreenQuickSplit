@@ -8,11 +8,11 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-LOCAL_IDENTITY_NAME = "DellQuickSplit Local Development"
+LOCAL_IDENTITY_NAME = "ScreenQuickSplit Local Development"
 
 
 def configuration_path() -> Path:
-    return Path.home() / "Library/Application Support/DellQuickSplit/signing.json"
+    return Path.home() / "Library/Application Support/ScreenQuickSplit/signing.json"
 
 
 def identities(*, valid_only: bool = True) -> dict[str, str]:

@@ -64,7 +64,7 @@ final class FIFOClient: SessionClient {
 /// the renderer PID. It is never terminated to manufacture a renderer exit.
 final class FIFOEngine: @unchecked Sendable {
     var deliver: (@MainActor @Sendable (ClientEvent) -> Void)?
-    private let queue = DispatchQueue(label: "local.dellquicksplit.app.ipc", qos: .userInitiated)
+    private let queue = DispatchQueue(label: "local.screenquicksplit.app.ipc", qos: .userInitiated)
     private let helperBundle: URL
     private let stateDirectory: URL
     private let observerExecutable: URL
@@ -105,7 +105,7 @@ final class FIFOEngine: @unchecked Sendable {
         do {
             let binary = helperBundle.appendingPathComponent("Contents/MacOS/\(ProductIdentity.helperName)")
             guard helperBundle.pathExtension == "app", FileManager.default.isExecutableFile(atPath: binary.path) else {
-                throw ClientFailure("The bundled DQSComposeV1 renderer is missing. Rebuild ScreenQuickSplit.")
+                throw ClientFailure("The bundled \(ProductIdentity.helperDisplayName) is missing. Rebuild \(ProductIdentity.name).")
             }
             let folder = stateDirectory.appendingPathComponent("ipc-\(UUID().uuidString)", isDirectory: true)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false,

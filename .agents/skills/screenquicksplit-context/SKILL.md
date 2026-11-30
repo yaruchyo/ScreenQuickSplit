@@ -1,15 +1,14 @@
 ---
 name: screenquicksplit-context
-description: "Resume ScreenQuickSplit work, answer product/status questions, or plan acceptance. Read first for requirements, current refactor status and the distinction between the user-verified hybrid and new native app."
+description: "Orient work on ScreenQuickSplit: find product requirements and the right implementation area. Use for product questions, resuming work, and choosing task scope."
 ---
 
-# ScreenQuickSplit context
+# Screen Quick Split context
 
-Read [product contract](references/product.md) and [current status](references/status.md).
-Inspect the working tree before choosing commands; this handbook is not a live
-hardware query.
+Read the [product requirements](references/product.md) for intended behavior.
+Use [Package.swift](../../../Package.swift) for targets and dependencies, and Git
+for change history. Inspect current source and runtime evidence for status.
 
-Before code changes read [target architecture](../screenquicksplit-architecture/SKILL.md),
-then use [development](../screenquicksplit-development/SKILL.md) for build/tests.
-For display behavior or permission failures use [macOS](../screenquicksplit-macos/SKILL.md).
-Update the status only with source inspection, recorded checks or explicit user observations.
+- Feature or refactor: [architecture](../screenquicksplit-architecture/SKILL.md).
+- Build, test or install: [development](../screenquicksplit-development/SKILL.md).
+- Capture, displays or permissions: [macOS](../screenquicksplit-macos/SKILL.md).

@@ -26,13 +26,13 @@ final class FileSettings: SettingsPersistence {
     init(directory: URL) { self.directory = directory }
     static func applicationDirectory() throws -> URL {
         let directory = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/DellQuickSplit", isDirectory: true)
+            .appendingPathComponent("Library/Application Support/ScreenQuickSplit", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
         let attributes = try FileManager.default.attributesOfItem(atPath: directory.path)
         guard attributes[.type] as? FileAttributeType == .typeDirectory,
               (attributes[.ownerAccountID] as? NSNumber)?.uint32Value == getuid() else {
-            throw ClientFailure("ScreenQuickSplit's settings directory must belong to your account and cannot be a symbolic link.")
+            throw ClientFailure("\(ProductIdentity.name)'s settings directory must belong to your account and cannot be a symbolic link.")
         }
         guard chmod(directory.path, 0o700) == 0 else { throw ClientFailure("Cannot protect the settings directory.") }
         return directory
@@ -68,10 +68,10 @@ final class InstanceLock {
     init(directory: URL) throws {
         let fd = open(directory.appendingPathComponent("instance.lock").path,
                       O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
-        guard fd >= 0 else { throw ClientFailure("Cannot open ScreenQuickSplit's instance lock.") }
+        guard fd >= 0 else { throw ClientFailure("Cannot open \(ProductIdentity.name)'s instance lock.") }
         guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
             close(fd)
-            throw ClientFailure("ScreenQuickSplit is already running. Check its menu-bar icon.")
+            throw ClientFailure("\(ProductIdentity.name) is already running. Check its menu-bar icon.")
         }
         descriptor = fd
     }
@@ -81,9 +81,9 @@ final class InstanceLock {
 enum HelperLocation {
     static func bundled(in bundle: Bundle = .main) -> URL {
         if bundle.bundleURL.pathExtension == "app" {
-            return bundle.bundleURL.appendingPathComponent("Contents/Helpers/DQSComposeV1.app")
+            return bundle.bundleURL.appendingPathComponent("Contents/Helpers/\(ProductIdentity.helperBundleName)")
         }
         return URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-            .appendingPathComponent("dist/ScreenQuickSplit.app/Contents/Helpers/DQSComposeV1.app")
+            .appendingPathComponent("dist/\(ProductIdentity.bundleName)/Contents/Helpers/\(ProductIdentity.helperBundleName)")
     }
 }

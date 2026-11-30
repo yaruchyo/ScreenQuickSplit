@@ -28,6 +28,9 @@ final class FakeSessionBackend: SessionBackend {
     var releasing: CheckedContinuation<Void, Never>?
     var observations = 0
     var invalidations = 0
+    var pauseInspection = false
+    var inspecting: CheckedContinuation<Void, Never>?
+    var windowWarning: String?
 
     func beginPublication() { gate.open() }
     func invalidatePublication() { gate.invalidate(); visible = false; invalidations += 1 }
@@ -52,6 +55,10 @@ final class FakeSessionBackend: SessionBackend {
         }
     }
     func placeBefore(_ mode: WorkspaceMode) async throws { try step("place-before") }
+    func inspectBefore(_ mode: WorkspaceMode) async throws {
+        if pauseInspection { await withCheckedContinuation { inspecting = $0 } }
+        try step("inspect")
+    }
     func freeze() async throws { try step("freeze"); observation.framesReady = false }
     func configure(_ mode: WorkspaceMode) async throws {
         try step("configure")
@@ -102,9 +109,9 @@ final class SessionControllerTests: XCTestCase {
         try await controller.switchMode(.split, receivedAt: backend.clock - 0.25)
         XCTAssertTrue(controller.ready)
         XCTAssertEqual(controller.mode, .split)
-        XCTAssertEqual(backend.calls, ["prepare", "observe-input", "place-before", "freeze",
+        XCTAssertEqual(backend.calls, ["prepare", "observe-input", "inspect", "place-before", "freeze",
                                        "configure", "place-after", "publish"])
-        XCTAssertEqual(try XCTUnwrap(controller.timing?["helper_total_ms"] as? Double), 750, accuracy: 0.01)
+        XCTAssertEqual(try XCTUnwrap(controller.timing?["helper_total_ms"] as? Double), 850, accuracy: 0.01)
         XCTAssertEqual(controller.timing?["physical_output_verified"] as? Bool, false)
         try await controller.switchMode(.full)
         XCTAssertEqual(backend.observation.carrierID, carrier)
@@ -129,6 +136,56 @@ final class SessionControllerTests: XCTestCase {
             XCTAssertEqual(backend.inputFinished, 1)
             XCTAssertNil(backend.gate.lease)
         }
+    }
+
+    func testInspectionFailureKeepsLiveLeaseAndAllowsRetry() async throws {
+        let backend = FakeSessionBackend()
+        backend.restoreNativeOnSwitchFailure = true
+        let controller = SessionController(backend: backend)
+        try await controller.prepare()
+        try await controller.switchMode(.split)
+        let lease = try XCTUnwrap(backend.gate.lease)
+        backend.calls = []; backend.failing = "inspect"; backend.pauseInspection = true
+        let task = Task { try await controller.switchMode(.full) }
+        while backend.inspecting == nil { await Task.yield() }
+        XCTAssertTrue(backend.gate.permits(lease))
+        XCTAssertTrue(backend.visible)
+        backend.inspecting?.resume()
+        await rejects { try await task.value }
+        XCTAssertTrue(controller.ready); XCTAssertEqual(controller.mode, .split)
+        XCTAssertTrue(backend.visible); XCTAssertTrue(backend.gate.permits(lease))
+        XCTAssertFalse(backend.calls.contains("place-before"))
+        XCTAssertFalse(backend.calls.contains("release"))
+        XCTAssertEqual(controller.timing?["session_preserved"] as? Bool, true)
+        backend.pauseInspection = false; backend.failing = nil
+        backend.windowWarning = "Workspace ready. Optional position not restored."
+        try await controller.switchMode(.full)
+        XCTAssertTrue(controller.ready); XCTAssertNil(controller.fault)
+        XCTAssertEqual(controller.status()["message"] as? String, backend.windowWarning)
+    }
+
+    func testOutputLossDuringInspectionNeverPreservesSession() async throws {
+        let backend = FakeSessionBackend(), controller: SessionController
+        controller = SessionController(backend: backend)
+        try await controller.prepare()
+        backend.pauseInspection = true; backend.failing = "inspect"
+        let task = Task { try await controller.switchMode(.split) }
+        while backend.inspecting == nil { await Task.yield() }
+        controller.healthCheck(reason: "capture lost during inspection")
+        backend.inspecting?.resume()
+        await rejects { try await task.value }
+        XCTAssertFalse(controller.ready); XCTAssertNil(backend.gate.lease)
+        XCTAssertEqual(controller.phase, .recoveryRequired)
+    }
+
+    func testFailedPreparationWithoutResourcesDoesNotAttemptRecovery() async {
+        let backend = FakeSessionBackend(); backend.restoreNativeOnSwitchFailure = true
+        backend.failing = "prepare"
+        let controller = SessionController(backend: backend)
+        await rejects { try await controller.prepare() }
+        XCTAssertEqual(controller.phase, .idle)
+        XCTAssertFalse(backend.calls.contains("release"))
+        XCTAssertFalse(controller.rendererRestartRequired)
     }
 
     func testInvalidationDuringConfigureRejectsCompletion() async throws {
