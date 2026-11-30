@@ -17,6 +17,9 @@ list and ignored build artifacts. Source defines the current implementation.
   releases: vendor `0xD051`, Presentation product `0x5351` / serial `1`, Private
   product `0x5352` / serial `2`. Track session ownership separately. Randomizing
   these fields accumulated persistent ColorSync profiles and registrations.
+- Preserve virtual objects and identities across divider changes. For mode-list
+  bounds and unsupported-mode handling, consult the
+  [macOS skill](../screenquicksplit-macos/SKILL.md#mode-inventory-and-resizing).
 - Retain explicit D65/sRGB descriptor chromaticities, the dedicated serial event
   queue, and cold-start topology normalization. The combined original fix worked
   on build `26B131`; its individual contributions were not experimentally isolated.
@@ -26,8 +29,8 @@ list and ignored build artifacts. Source defines the current implementation.
   demonstrated improvement. An unnamed ICC colour space is not an untagged buffer.
 - Retain the build-guarded SLS output route. The pipeline is virtual desktops →
   ScreenCaptureKit → IOSurface-backed CALayers → helper carrier →
-  `SLSSetPresentationDisplayApp` on the physical Dell. Virtual-source identity and
-  physical-output selection are separate concerns. Capture correctness does not
+  `SLSSetPresentationDisplayApp` on the selected output (verified on the Dell).
+  Virtual-source identity and physical-output selection are separate concerns. Capture correctness does not
   establish the final SLS conversion or physical-panel colour accuracy.
 - Treat obsolete-profile repair as a one-time, evidence-driven migration. Production
   relies on macOS registration for `CGVirtualDisplay`; current profiles persist
@@ -41,7 +44,7 @@ list and ignored build artifacts. Source defines the current implementation.
 | Symptom | Evidence and next step |
 |---|---|
 | Mail unresponsive, AX `cannotComplete`, ColorSync CPU | Sample Mail's main thread and services during the active session. The original stack was `+[NSColorList _colorSyncProfileRepositoryChanged:]` → `iterate_installed_profiles` → `ColorSyncXPCProfileCacheQuery` → synchronous XPC. AX retries cannot fix that block. |
-| AX reads succeed, placement fails | Compare requested, observed and destination rectangles. In 0.5.3, required initial Dell targets are clamped without resizing. The app's own AX retry mover can clamp positions; do not automatically blame the application or ColorSync. |
+| AX reads succeed, placement fails | Compare requested, observed and destination rectangles. Since 0.5.3, required initial target-display placements are clamped without resizing. Split resizing separately fits affected windows. The app's own AX retry mover can clamp positions; do not automatically blame the application or ColorSync. |
 | Wrong colour or suspected metadata loss | Compare source profile, CV attachments and IOSurface properties separately. Use synthetic tagged patches. Null name/primaries fields do not negate a valid attached ICC. Measure the physical output separately if that is the complaint. |
 | Lost attachment, stuck release or retry | Inspect destination validity, `cleanup_context`, retained resources and readbacks. Use the [architecture skill](../screenquicksplit-architecture/SKILL.md); placement/recovery fixes are not additional proven cures for the original Mail hang. |
 
@@ -101,8 +104,7 @@ list and ignored build artifacts. Source defines the current implementation.
 - Prepare independent experiment harnesses in parallel, but serialize live display
   trials: they share WindowServer, ColorSync and the physical Dell. Use the same
   signed binary for configuration comparisons and preserve failed-run evidence.
-- Distinguish [original repair, experiment matrix, and production validation](references/investigation-decisions.md#validation-records).
-  0.5.3 passed 158 tests and its final installed four-switch run; live reconnect,
-  sleep/wake and native-handoff acceptance were not established by those runs.
-  Helper timing, selected 120 Hz and layer assignment do not prove panel latency,
-  scanout frequency, physical colour accuracy or every third-party sharing path.
+- Use the [validation records](references/investigation-decisions.md#validation-records)
+  for evidence and limits. Helper timing, advertised refresh rates and layer assignment
+  do not prove panel latency, scanout frequency, physical colour accuracy or every
+  third-party sharing path.

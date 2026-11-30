@@ -12,7 +12,9 @@ Find the owning boundary before changing behavior. Read its implementation and t
 |---|---|
 | Session transitions, recovery, publication | [SessionCore](../../../Sources/SessionCore/) |
 | Requests, replies, product identifiers | [SessionProtocol.swift](../../../Sources/ScreenQuickSplitProtocol/SessionProtocol.swift) |
+| Split intent and resolved dimensions | `SplitConfiguration` in [protocol](../../../Sources/ScreenQuickSplitProtocol/SessionProtocol.swift); `Geometry.Resolved` in [core](../../../Sources/SessionCore/Geometry.swift) |
 | User intent and observable UI state | [SessionStore.swift](../../../Sources/ScreenQuickSplitApp/SessionStore.swift) |
+| Per-monitor split preferences and legacy migration | [Persistence.swift](../../../Sources/ScreenQuickSplitApp/Persistence.swift) |
 | Menus and views | [ScreenQuickSplitApp](../../../Sources/ScreenQuickSplitApp/) |
 | Capture, topology, window placement | [SessionRenderer](../../../Sources/SessionRenderer/) |
 | Private macOS boundary | [OutputBridge](../../../Sources/OutputBridge/) |
@@ -29,6 +31,17 @@ Find the owning boundary before changing behavior. Read its implementation and t
 - Failed or uncertain cleanup retains resource ownership. Preserve publication gating,
   sharing isolation and recovery behavior when changing capture or topology.
 - Bound pending work and retries. Profile before changing the IOSurface rendering path.
+
+## Configurable splits
+
+- Keep draft intent, pending requests and confirmed state distinct. Commit divider
+  edits once; report persistence failures independently of display success.
+- Resolve protocol `SplitConfiguration` into core `Geometry.Resolved` in the renderer.
+  Thread that geometry through topology, capture, composition and window placement.
+- Reuse the session transition pipeline for resizing. No-ops and readiness compare
+  geometry as well as mode; old frames cannot confirm a new configuration.
+- Keep inspection read-only and mode registration after capture is frozen. See
+  [mode inventory constraints](../screenquicksplit-macos/SKILL.md#mode-inventory-and-resizing).
 
 Attachment effects are wired in `ProcessNameOutputAttachment`; the shared async
 lifecycle is `OutputAttachmentSession`. `OutputAttachmentState` owns cleanup intent

@@ -23,9 +23,19 @@ Prefer observable outcomes and concrete regressions over mocks that repeat code.
 Keep distinct failure cases for publication, recovery and installation rollback.
 Compare packaging metadata to its source rather than hard-coding each release.
 
+For split changes, use App tests for intent/persistence and Core tests for geometry
+and transitions. Register new App/Protocol test methods in their explicit CLT runners
+so they execute under both CLT and XCTest. Native mode availability requires a
+separately authorized live trial; fake-client tests do not establish it.
+
 For installation, quit the app/helper normally first. Inspect
 [EntryPoint.swift](../../../Sources/ScreenQuickSplitApp/EntryPoint.swift) for the
 status/quit installation check. Launch the signed bundle through LaunchServices.
 Display/permission changes require live authorization; consult
 [macOS](../screenquicksplit-macos/SKILL.md). Build success and submitted frames do
 not prove panel behavior, privacy or latency. Report checks and limitations in chat.
+
+Live resize checks cover mode and ratio changes, retained identities, actual sizes,
+fresh frames, unsupported requests and verified cleanup/exit. See
+[split validation evidence](../screenquicksplit-macos/references/split-validation.md)
+for the prior findings and their limits.

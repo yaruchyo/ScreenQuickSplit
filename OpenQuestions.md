@@ -38,26 +38,8 @@ maintenance once the relevant knowledge is preserved in skills, source, tests,
 and Git history. Update links when retiring an entry. Reopen it if the problem
 recurs or new evidence invalidates the decision.
 
-## OQ-001 — Apple Mail hangs during virtual-display sessions
+## Retired decisions
 
-- [x] **Status:** Resolved on 2026-11-30 — user confirmed working; the stable-identity
-  approach and targeted historical repair are accepted for the current architecture
-  and supported environment.
-- **Input:** Running Screen Quick Split's virtual displays could hang Apple Mail,
-  produce AX inspection/placement failures and drive ColorSync CPU/profile churn.
-- **Evidence:** Mail's main thread blocked in a synchronous ColorSync profile query.
-  Randomized virtual-monitor identities accumulated persistent profiles and registrations;
-  moving ICC files alone left stale device registrations behind.
-- **Decision:** Retain stable per-role monitor identities, explicit sRGB metadata and
-  a dedicated serial display-event queue. Repair verified obsolete app-owned ColorSync
-  profiles and registrations using hash-verified backups, preserving physical profiles.
-- **Implementation:** Screen Quick Split **0.5.2 (8)**. Added cold-start physical-role
-  checks and geometry-only placement diagnostics. Completed a one-time repair of
-  **65 obsolete profiles/registrations**, including the original `DellQuickSplit` identities.
-- **Validation:** 136 tests passed. Two fresh sessions completed eight Full/Split
-  switches at selected 120 Hz, with no sustained Mail block, settled ColorSync at
-  0% CPU, unchanged current profile identities and clean release. User confirmed operation.
-- **Qualification:** The combined fix is validated on this machine; individual changes
-  were not isolated experimentally. Reopen this entry if sustained Mail blockage,
-  profile accumulation or persistent ColorSync activity recurs.
-- **Knowledge and troubleshooting:** [Mail / ColorSync skill](.agents/skills/screenquicksplit-mail-colorsync/SKILL.md).
+**OQ-001 — Apple Mail hangs during virtual-display sessions:** resolved on
+2026-11-30 and retired after preserving the decision, repair evidence and reopening
+criteria in the [Mail / ColorSync reference](.agents/skills/screenquicksplit-mail-colorsync/references/investigation-decisions.md#original-mail-repair).

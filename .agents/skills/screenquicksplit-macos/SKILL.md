@@ -10,6 +10,7 @@ description: "Navigate ScreenQuickSplit display binding, capture, Accessibility,
 | Output selection and compatibility | [bridge](../../../Sources/OutputBridge/ScreenQuickSplitOutputBridge.m), [attachment](../../../Sources/SessionRenderer/ProcessNameOutputAttachment.swift) |
 | Session resources and recovery | [backend](../../../Sources/SessionRenderer/RetainedSessionBackend.swift), [controller](../../../Sources/SessionCore/SessionController.swift) |
 | Display creation, arrangement and capture | [renderer](../../../Sources/SessionRenderer/) |
+| Mode inventory, usability and live resizing | [Displays.swift](../../../Sources/SessionRenderer/Displays.swift), [SessionTopology.swift](../../../Sources/SessionRenderer/SessionTopology.swift) |
 | AX inspection and window moves | [Windows.swift](../../../Sources/SessionRenderer/Windows.swift), [placement policy](../../../Sources/SessionCore/WindowPlacementPolicy.swift) |
 | Mail hangs, ColorSync churn and obsolete profiles | [Mail / ColorSync](../screenquicksplit-mail-colorsync/SKILL.md) |
 | Names, IDs and bundle validation | [ProductIdentity](../../../Sources/ScreenQuickSplitProtocol/SessionProtocol.swift), [plists](../../../resources/macos/), [bundles.py](../../../tools/bundles.py) |
@@ -31,3 +32,28 @@ description: "Navigate ScreenQuickSplit display binding, capture, Accessibility,
   Preserve cleanup obligations, state/lock files and durable setup receipts.
 - Stable signing supports permission continuity. Use the configured key; observe
   effective permissions and System Settings rather than inferring grants from metadata.
+
+## Mode inventory and resizing
+
+- Online does not mean mode inventory is ready, and enumerated does not mean usable.
+  Wait for inventory, then check desktop usability and refresh rate. Re-resolve modes
+  after unmirroring rebuilds the inventory.
+- Retain the bounded preset widths alongside full, current and requested widths.
+  They let read-only inspection reject a known unsupported preset before stopping
+  healthy feeds. Removing them turns the first unsupported selection into a mutating
+  probe. An unregistered custom width can still fail later and require release.
+- Update modes on retained virtual objects; do not accumulate every drag position
+  or generate new monitor identities for a resize. Keep physical backing pixels and
+  logical desktop points distinct when extending the currently unscaled path.
+- Compare requested and observed dimensions, usability, refresh rates and cleanup
+  state in `helper.jsonl` before changing timeouts. Read the
+  [split validation evidence](references/split-validation.md) when investigating
+  inventory races or unsupported narrow workspaces.
+
+## Target identity and support
+
+Verify both active endpoint identity and restoration identity in their owning layers.
+Serial-based matching does not resolve duplicate/zero serials; matching metadata
+cannot revive a lost generation. Discovery is not compatibility: use the
+[current product boundary](../screenquicksplit-context/references/product.md#current-compatibility-boundary)
+before promising support for another monitor, scaling mode or topology.

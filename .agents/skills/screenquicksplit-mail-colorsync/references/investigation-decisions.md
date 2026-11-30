@@ -6,6 +6,12 @@ current source, OS compatibility and evidence before applying them elsewhere.
 
 ## Original Mail repair
 
+OQ-001 was resolved on 2026-11-30 after user-confirmed operation of 0.5.2 (8).
+Stable identities and targeted historical repair remain the accepted approach for
+the tested environment. Its Open Questions entry was retired after preserving the
+decision and evidence here. Reopen the investigation if sustained Mail blocking,
+profile accumulation or persistent ColorSync activity recurs.
+
 Mail's main thread blocked in an AppKit colour-repository notification handler,
 waiting synchronously on `ColorSyncXPCProfileCacheQuery`. This was an observed hang,
 not a confirmed crash. AX errors `-25204` included reads taking about 150/300/450 ms;
