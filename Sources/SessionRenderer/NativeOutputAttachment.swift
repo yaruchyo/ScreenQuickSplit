@@ -21,7 +21,8 @@ protocol NativeOutputAttachment: AnyObject {
     var restoreNativeOnSwitchFailure: Bool { get }
     var requiresFreshRendererAfterRelease: Bool { get }
     func snapshot() -> AttachmentSnapshot
-    func attach(window: NSWindow, to display: CGDirectDisplayID) async throws
+    /// Replay is authorized only by this preparation's extended/eligible checkpoint.
+    func attach(window: NSWindow, to display: CGDirectDisplayID, allowRoleReplay: Bool) async throws
     func isBound(window: NSWindow, to display: CGDirectDisplayID) -> Bool
     func detach(window: NSWindow, from display: CGDirectDisplayID) async throws
     func relinquish(window: NSWindow, from display: CGDirectDisplayID) async throws

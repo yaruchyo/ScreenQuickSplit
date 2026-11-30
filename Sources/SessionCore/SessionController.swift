@@ -6,6 +6,19 @@ public enum SessionPhase: String {
     case ready, switching, recoveryRequired = "recovery-required", releasing
 }
 
+/// Expected interruptions are lifecycle notices; failed cleanup remains an error.
+public enum SessionEndReason: String, Error {
+    case displayDisconnected = "display-disconnected"
+    case outputChanged = "output-changed"
+
+    public var message: String {
+        switch self {
+        case .displayDisconnected: return "Display disconnected. Releasing session…"
+        case .outputChanged: return "Output connection changed. Releasing session…"
+        }
+    }
+}
+
 public struct SessionObservation {
     public var attached: Bool
     public var topology: WorkspaceMode?
@@ -89,11 +102,32 @@ public final class SessionController {
     private var sessionCarrier: UInt32?
     private var sessionDisplays: [UInt32] = []
     private var arrangementRecoveryRequested = false
-    private var externalOutputRecovery = false
+    public private(set) var endReason: SessionEndReason?
     public private(set) var rendererRestartRequired = false
     private var recoveryCause: String?
     private var recoveryNotBefore = 0.0
     private var recoveryRetryPending = false
+
+    /// Called only after the renderer accepts removal of its owned/preparing target.
+    /// An in-flight operation unwinds under its existing lock; maintenance handles
+    /// an otherwise idle operation. Neither path can start a replacement session.
+    public func destinationRemoved() {
+        guard endReason != .displayDisconnected else { return }
+        guard phase == .ready || phase == .preparing || phase == .switching ||
+                phase == .releasing || phase == .recoveryRequired else { return }
+        // A removal arriving during recovery must not erase an earlier real fault.
+        if phase == .recoveryRequired, endReason == nil { recoveryCause = recoveryCause ?? fault }
+        let cleanupFailure = phase == .recoveryRequired ? fault : nil
+        endReason = .displayDisconnected
+        timing = nil
+        if phase == .releasing {
+            backend.invalidatePublication()
+            generation += 1
+            return
+        }
+        invalidate(cleanupFailure)
+        arrangementRecoveryRequested = backend.restoreNativeOnSwitchFailure
+    }
 
     public func screenParametersChanged() {
         // Only retry cleanup. Reconnection never silently starts composition.
@@ -103,7 +137,7 @@ public final class SessionController {
         }
     }
 
-    private func scheduleRecovery(_ cause: String) {
+    private func scheduleRecovery(_ cause: String?) {
         guard backend.restoreNativeOnSwitchFailure, backend.observe().resources else { return }
         recoveryCause = recoveryCause ?? cause
         recoveryRetryPending = true
@@ -134,8 +168,10 @@ public final class SessionController {
         if phase == .ready, !busy {
             do { try backend.checkOutputOwnership() }
             catch {
-                externalOutputRecovery = error is SessionOutputOwnershipLost
-                invalidate(error.localizedDescription)
+                if error is SessionOutputOwnershipLost {
+                    endReason = .outputChanged
+                    invalidate(nil)
+                } else { invalidate(error.localizedDescription) }
                 arrangementRecoveryRequested = backend.restoreNativeOnSwitchFailure
                 return nil
             }
@@ -175,21 +211,21 @@ public final class SessionController {
               arrangementRecoveryRequested || (recoveryRetryPending && now() >= recoveryNotBefore) else { return }
         arrangementRecoveryRequested = false
         recoveryRetryPending = false
-        let cause = recoveryCause ?? fault ?? "Display arrangement could not be reconciled."
+        let cause = recoveryCause ?? (endReason == nil ? fault : nil)
         recoveryCause = cause
-        let external = externalOutputRecovery
         do {
             try await release()
-            fault = external ? "\(cause) Native display settings were preserved. Click Prepare to resume composition." :
-                "\(cause) Native desktops were restored."
-            stage = external ? "native-released-after-output-change" : "native-restored-after-arrangement-failure"
+            if let cause {
+                fault = "\(cause) Native desktops were restored."
+                stage = "native-restored-after-arrangement-failure"
+            }
         } catch {
-            fault = "\(cause) Restoration needs attention: \(error.localizedDescription)"
+            fault = "\(cause ?? endReason?.message ?? "Session interrupted.") Restoration needs attention: \(error.localizedDescription)"
             scheduleRecovery(cause)
         }
     }
 
-    private func invalidate(_ message: String) {
+    private func invalidate(_ message: String?) {
         backend.invalidatePublication()
         generation += 1
         phase = .recoveryRequired
@@ -230,6 +266,7 @@ public final class SessionController {
         phase = .preparing
         stage = "preparing"
         fault = nil
+        endReason = nil
         recoveryCause = nil
         timing = nil
         generation += 1
@@ -248,6 +285,10 @@ public final class SessionController {
             phase = .ready
             stage = "ready"
         } catch {
+            if let endReason {
+                try await performRelease()
+                throw endReason
+            }
             let failure = error.localizedDescription
             if !backend.observe().resources {
                 backend.invalidatePublication()
@@ -278,6 +319,7 @@ public final class SessionController {
         guard !busy else { throw SplitError("A native session operation is already in progress.") }
         guard geometry?.valid != false else { throw SplitError("The requested workspace dimensions are invalid.") }
         healthCheck()
+        if let endReason { throw endReason }
         guard ready, let previousMode = mode else { throw SplitError(fault ?? "A verified native session is required.") }
         let start = receivedAt ?? now()
         timing = nil
@@ -345,6 +387,11 @@ public final class SessionController {
                       "measurement_end": "carrier-frame-submitted"]
             stage = "ready"
         } catch {
+            if let endReason {
+                _ = backend.finishInputObservation()
+                try await performRelease()
+                throw endReason
+            }
             let failedStage = stage
             timing = ["requested_mode": desired.rawValue, "success": false,
                       "failed_stage": failedStage, "helper_total_ms": (now() - start) * 1000,
@@ -390,18 +437,33 @@ public final class SessionController {
     public func release() async throws {
         guard !busy else { throw SplitError("Wait for the current session operation to finish.") }
         busy = true
+        defer { busy = false }
+        try await performRelease()
+    }
+
+    private var releasedStage: String {
+        switch endReason {
+        case .displayDisconnected: return "native-released-after-disconnect"
+        case .outputChanged: return "native-released-after-output-change"
+        case nil: return "idle"
+        }
+    }
+
+    /// Caller holds busy: explicit release acquires it; interrupted Prepare/Switch
+    /// already owns it. Keep outcome and retry handling in this one operation body.
+    private func performRelease() async throws {
         arrangementRecoveryRequested = false
         phase = .releasing
         stage = "releasing"
-        defer { busy = false }
         do {
             try await releaseBackend()
-            stage = "idle"
+            stage = releasedStage
             fault = nil
             timing = nil
         } catch {
-            invalidate(error.localizedDescription)
-            scheduleRecovery(error.localizedDescription)
+            let failure = error.localizedDescription
+            invalidate(endReason.map { "\($0.message) Cleanup needs attention: \(failure)" } ?? failure)
+            scheduleRecovery(endReason == nil ? failure : nil)
             throw error
         }
     }
@@ -414,10 +476,9 @@ public final class SessionController {
         try await backend.release()
         guard !backend.observe().resources else { throw SplitError("Session resources remain allocated.") }
         rendererRestartRequired = rendererRestartRequired ||
-            (hadResources && backend.requiresFreshRendererAfterRelease)
+            ((hadResources || endReason != nil) && backend.requiresFreshRendererAfterRelease)
         mode = nil; sessionCarrier = nil; sessionDisplays = []
         phase = .idle
-        externalOutputRecovery = false
         recoveryCause = nil; recoveryRetryPending = false
     }
 
@@ -428,6 +489,11 @@ public final class SessionController {
         // requires fresh binding/topology evidence; the health loop owns recovery.
         let observed = backend.observe()
         let verified = isReady(observed)
+        let message: String
+        if let fault { message = fault }
+        else if let endReason {
+            message = phase == .idle ? "Session released. Turn on Presentation mode to split again." : endReason.message
+        } else { message = verified ? backend.windowWarning ?? "Native session ready." : "Native attachment is not established." }
         return ["protocol": 1, "backend": "native-session", "phase": phase.rawValue,
                 "stage": stage, "busy": busy, "ready": verified,
                 "mode": verified ? (mode?.rawValue ?? "unknown") : "unknown",
@@ -441,6 +507,6 @@ public final class SessionController {
                 "fault": fault as Any? ?? NSNull(),
                 "switch_timing": timing as Any? ?? NSNull(),
                 "physical_output_verified": false,
-                "message": fault ?? (verified ? backend.windowWarning ?? "Native session ready." : "Native attachment is not established.")]
+                "message": message]
     }
 }

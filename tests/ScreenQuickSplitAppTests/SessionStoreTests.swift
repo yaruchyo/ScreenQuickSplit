@@ -396,6 +396,157 @@ final class SessionStoreTests: XCTestCase {
         }
     }
 
+    @MainActor func testReconnectReleasesAndRestartsIdleUntilNewToggle() throws {
+        for fastReconnect in [false, true] {
+            let (store, client, settings, _) = try setup()
+            store.selectSplit(.fiftyFifty)
+            let split = ["split": ["numerator": 1, "denominator": 2]]
+            store.setPresentationEnabled(true)
+            try client.respond(ready(overrides: split))
+            try client.respond(ready("split", overrides: split))
+            store.poll()
+            var lost: [String: Any] = ["phase": "recovery-required", "resources_retained": true,
+                "end_reason": "display-disconnected", "message": "Display disconnected. Releasing session…"]
+            if !fastReconnect { lost["monitors"] = [] }
+            try client.respond(lost)
+            XCTAssertFalse(store.state.canToggle)
+            XCTAssertFalse(store.state.presentationEnabled)
+            XCTAssertFalse(store.state.error)
+            XCTAssertTrue(store.state.message.contains("Releasing"))
+            store.poll()
+            try client.respond(["end_reason": "display-disconnected", "renderer_restart_required": true])
+            XCTAssertEqual(client.commands.last, .quit)
+            XCTAssertEqual(client.starts, 1)
+            store.setPresentationEnabled(true)
+            try client.respond(["end_reason": "display-disconnected"])
+            XCTAssertEqual(client.starts, 1)
+            client.exit()
+            try client.respond(fastReconnect ? [:] : ["monitors": []])
+            if !fastReconnect { store.poll(); try client.respond() }
+            XCTAssertEqual(client.starts, 2)
+            XCTAssertFalse(store.state.error)
+            XCTAssertFalse(store.state.presentationEnabled)
+            XCTAssertTrue(store.state.canToggle)
+            XCTAssertEqual(client.commands.filter { $0 == .prepare }.count, 1)
+            XCTAssertEqual(client.commands.filter { $0 == .split }.count, 1)
+            XCTAssertEqual(settings.settings.split(for: 99), .fiftyFifty)
+            store.setPresentationEnabled(true)
+            XCTAssertEqual(client.commands.last, .prepare)
+            XCTAssertEqual(client.requestedSplits.last!, .fiftyFifty)
+            try client.respond(ready(overrides: split))
+            try client.respond(ready("split", overrides: split))
+            XCTAssertTrue(store.state.presentationEnabled)
+        }
+    }
+
+    @MainActor func testDisconnectCancelsPrepareAndSplitRepliesWithoutFalseErrors() throws {
+        for duringSplit in [false, true] {
+            let (store, client, _, _) = try setup()
+            store.setPresentationEnabled(true)
+            if duringSplit { try client.respond(ready()) }
+            try client.respond(["ok": false, "command_cancelled": true,
+                "end_reason": "display-disconnected", "renderer_restart_required": true])
+            XCTAssertEqual(client.commands.last, .quit)
+            XCTAssertFalse(store.state.error)
+            XCTAssertFalse(store.state.preparingSplit)
+            try client.respond(); client.exit(); try client.respond()
+            XCTAssertFalse(store.state.error)
+            XCTAssertTrue(store.state.canToggle)
+            XCTAssertEqual(client.commands.filter { $0 == .split }.count, duringSplit ? 1 : 0)
+            XCTAssertEqual(client.commands.filter { $0 == .prepare }.count, 1)
+        }
+    }
+
+    @MainActor func testDisconnectCleanupErrorClearsOnlyAfterVerifiedRelease() throws {
+        let (store, client, _, _) = try setup()
+        store.setPresentationEnabled(true); try client.respond(ready()); try client.respond(ready("split"))
+        store.poll()
+        try client.respond(["phase": "recovery-required", "resources_retained": true,
+            "end_reason": "display-disconnected", "fault": "Capture stop failed"])
+        XCTAssertTrue(store.state.error)
+        XCTAssertEqual(client.starts, 1)
+        store.poll()
+        try client.respond(["phase": "recovery-required", "resources_retained": true,
+            "end_reason": "display-disconnected"])
+        XCTAssertTrue(store.state.error)
+        store.poll()
+        try client.respond(["end_reason": "display-disconnected", "renderer_restart_required": true])
+        XCTAssertFalse(store.state.error)
+        try client.respond(); client.exit(); try client.respond()
+        XCTAssertFalse(store.state.error)
+        XCTAssertTrue(store.state.canToggle)
+    }
+
+    @MainActor func testNormalDisconnectDoesNotErasePreferenceSaveFailure() throws {
+        let (store, client, settings, _) = try setup()
+        store.setPresentationEnabled(true); try client.respond(ready()); try client.respond(ready("split"))
+        settings.failSave = true
+        store.selectSplit(.fiftyFifty)
+        try client.respond(ready("split", overrides: ["split": ["numerator": 1, "denominator": 2]]))
+        store.poll()
+        try client.respond(["end_reason": "display-disconnected", "renderer_restart_required": true])
+        try client.respond(["end_reason": "display-disconnected"])
+        client.exit(); try client.respond()
+        XCTAssertTrue(store.state.message.contains("storage unavailable"))
+        XCTAssertTrue(store.state.error)
+    }
+
+    @MainActor func testCleanupReasonCanChangeBeforeSuccessfulRelease() throws {
+        let (store, client, _, _) = try setup()
+        store.setPresentationEnabled(true); try client.respond(ready()); try client.respond(ready("split"))
+        store.poll()
+        try client.respond(["phase": "recovery-required", "resources_retained": true,
+            "end_reason": "output-changed", "fault": "Capture stop failed"])
+        let generation = store.state.sessionGeneration
+        XCTAssertTrue(store.state.error)
+        store.poll()
+        try client.respond(["end_reason": "display-disconnected", "renderer_restart_required": true])
+        XCTAssertFalse(store.state.error, "The same helper confirmed cleanup despite a refined reason")
+        XCTAssertEqual(client.commands.last, .quit)
+        try client.respond(["end_reason": "display-disconnected"])
+        XCTAssertEqual(client.starts, 1, "Still wait for observed exit")
+        client.exit(); try client.respond()
+        XCTAssertEqual(store.state.sessionGeneration, generation + 1)
+        XCTAssertFalse(store.state.error)
+        XCTAssertTrue(store.state.canToggle)
+        XCTAssertEqual(client.commands.filter { $0 == .prepare }.count, 1)
+    }
+
+    @MainActor func testLateDisconnectDoesNotHidePreservedPreparationFault() throws {
+        let (store, client, _, _) = try setup()
+        store.setPresentationEnabled(true)
+        try client.respond(["ok": false, "phase": "recovery-required", "resources_retained": true,
+            "fault": "Preparation failed; cleanup pending"])
+        store.poll()
+        try client.respond(["end_reason": "display-disconnected", "renderer_restart_required": true,
+            "fault": "Preparation failed. Native desktops were restored."])
+        try client.respond(["end_reason": "display-disconnected"])
+        client.exit(); try client.respond()
+        XCTAssertEqual(store.state.message, "Preparation failed. Native desktops were restored.")
+        XCTAssertTrue(store.state.error)
+        XCTAssertTrue(store.state.canToggle)
+    }
+
+    @MainActor func testNewLocalErrorDoesNotInheritCleanupErrorLifetime() throws {
+        let (store, client, settings, _) = try setup()
+        store.setPresentationEnabled(true); try client.respond(ready()); try client.respond(ready("split"))
+        store.poll()
+        try client.respond(["phase": "recovery-required", "resources_retained": true,
+            "end_reason": "output-changed", "fault": "Capture stop failed"])
+        store.poll()
+        // Resources disappeared, but the helper has not confirmed an idle release.
+        try client.respond(["phase": "recovery-required", "end_reason": "output-changed"])
+        settings.failSave = true
+        store.selectSplit(.fiftyFifty)
+        XCTAssertTrue(store.state.message.contains("storage unavailable"))
+        store.poll()
+        try client.respond(["end_reason": "display-disconnected", "renderer_restart_required": true])
+        try client.respond(["end_reason": "display-disconnected"])
+        client.exit(); try client.respond()
+        XCTAssertTrue(store.state.error)
+        XCTAssertTrue(store.state.message.contains("storage unavailable"))
+    }
+
     @MainActor func testQuitDuringPrepareCancelsSplitAndWaitsForRendererExit() throws {
         let (store, client, _, _) = try setup()
         var quitReady = false

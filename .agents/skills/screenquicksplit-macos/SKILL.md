@@ -26,6 +26,12 @@ description: "Navigate ScreenQuickSplit display binding, capture, Accessibility,
   from ordinary enumeration; absence alone does not prove unplug or cleanup.
 - Virtual monitor identities must be stable across launches; macOS retains their
   ColorSync profiles. Use session generations for ownership, not random monitor IDs.
+- Recreating both stable virtual identities can replay the physical target's saved
+  independent-output role. Cold Prepare first checkpoints extended eligibility;
+  only that same unremoved, unmirrored, non-presenting target may enter normal
+  attachment acquisition from the replayed role. Replayed role alone is not binding.
+  MonitorPanel can lag CoreGraphics; use the bounded preparation wait for consistent
+  role evidence while continuing to reject removal, identity loss and presentation.
 - AX window lists may contain non-window elements. Classify role first; a failed
   read of a real window is not evidence that it closed.
 - Diagnose the actual helper generation and owned destination before live changes.

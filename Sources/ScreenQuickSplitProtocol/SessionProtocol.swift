@@ -5,8 +5,8 @@ public enum ProductIdentity {
     public static let bundleName = "Screen Quick Split.app"
     public static let presentationName = "Screen Quick Split Presentation"
     public static let privateName = "Screen Quick Split Private"
-    public static let version = "0.5.6"
-    public static let build = "12"
+    public static let version = "0.5.8"
+    public static let build = "14"
     public static let applicationID = "local.screenquicksplit.app"
     public static let helperName = "ScreenQuickSplitHelper"
     public static let helperDisplayName = "Screen Quick Split Helper"
@@ -144,6 +144,11 @@ public struct SplitConfiguration: Codable, Equatable, Sendable {
 
 public enum WorkspaceMode: String, Codable, Sendable { case full, split, unknown }
 
+public enum SessionEndReason: String, Codable, Sendable {
+    case displayDisconnected = "display-disconnected"
+    case outputChanged = "output-changed"
+}
+
 /// All readiness/ownership fields are required. JSONDecoder's Bool/Int decoding
 /// deliberately rejects strings and JSON booleans masquerading as numbers.
 /// Unknown diagnostic dictionaries are ignored; they never authorize a transition.
@@ -172,12 +177,16 @@ public struct SessionReply: Codable, Equatable, Sendable {
     /// The helper's confirmed geometry ratio, never the UI's uncommitted draft.
     public let split: SplitConfiguration?
     public let setup: DisplaySetupStatus?
+    public let endReason: SessionEndReason?
+    /// A revoked Prepare/Split is not successful activation or a command failure.
+    public let commandCancelled: Bool?
 
     enum CodingKeys: String, CodingKey {
         case id, ok, backend, phase, stage, busy, ready, mode, attachment, accessibility, monitors, message, fault, error, provider, split, setup
         case protocolVersion = "protocol", attachmentAvailable = "attachment_available"
         case framesReady = "frames_ready", resourcesRetained = "resources_retained"
         case rendererRestartRequired = "renderer_restart_required", screenRecording = "screen_recording"
+        case endReason = "end_reason", commandCancelled = "command_cancelled"
     }
 
     public static func decode(_ data: Data) throws -> Self {
@@ -190,9 +199,11 @@ public struct SessionReply: Codable, Equatable, Sendable {
     public var verifiedReady: Bool {
         backend == "native-session" && phase == "ready" && ready && attachment == "attached"
             && framesReady && resourcesRetained && !rendererRestartRequired && mode != .unknown
+            && endReason == nil && commandCancelled != true
     }
     public var failure: String? {
-        fault ?? error ?? (ok ? nil : "The renderer rejected the command without an error description.")
+        fault ?? error ?? (ok || (commandCancelled == true && endReason != nil) ? nil :
+            "The renderer rejected the command without an error description.")
     }
     public var clean: Bool { ok && !busy && !resourcesRetained }
 }

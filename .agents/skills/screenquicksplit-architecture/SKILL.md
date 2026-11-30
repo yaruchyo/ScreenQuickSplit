@@ -27,6 +27,9 @@ Find the owning boundary before changing behavior. Read its implementation and t
   entrypoints wire them. Add abstractions only for real boundaries or useful test seams.
 - The helper owns serialized display mutations; the app owns user intent. Readiness
   requires current evidence, not process existence or a successful transport reply.
+- Qualified destination removal cancels the current operation through the existing
+  publication/attachment generations and controller release boundary. Expected session
+  ends are typed notices; failed cleanup stays an error until verified release.
 - Keep AppKit/layer publication on MainActor and blocking AX/file/IPC work on bounded
   executors. Recheck generation and ownership after suspension, before publication.
 - Failed or uncertain cleanup retains resource ownership. Preserve publication gating,

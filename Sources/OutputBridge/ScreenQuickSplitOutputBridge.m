@@ -112,6 +112,8 @@ NSDictionary *ScreenQuickSplitOutputPreflight(void) {
 }
 
 static BOOL sourceExclusive(CGWindowID expected) {
+    // Role-only observations have no carrier and cannot establish source ownership.
+    if (expected == 0) return NO;
     int count = proc_listallpids(NULL, 0);
     if (count <= 0) return NO;
     int capacity = count + 128;
@@ -143,7 +145,7 @@ static BOOL sourceExclusive(CGWindowID expected) {
         }
     }
     CFRelease(raw);
-    return valid && owned == 1 && expected != 0;
+    return valid && owned == 1;
 }
 
 NSDictionary *ScreenQuickSplitOutputDisplayRole(CGDirectDisplayID display) {

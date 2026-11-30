@@ -64,11 +64,12 @@ func XCTAssertNotNil<T>(_ value: T?, _ message: String = "",
         try tests.testRejectsCoercedBooleanAndEnvelopeFields()
         try tests.testMissingReadinessFieldFailsClosedButDiagnosticsAreOptional()
         try tests.testReadinessRequiresCompleteAttachedSession()
+        try tests.testCancelledActivationIsNotSuccessAndNeverHidesCleanupFailure()
         try tests.testFragmentationAndMultipleFrames()
         try tests.testBoundsApplyToCompleteAndIncompleteFrames()
         try tests.testCorrelationIgnoresUnknownIDAndKeepsOperationUnresolved()
         try tests.testRequestWireCompatibility()
-        print("ScreenQuickSplitProtocol: 7 hardware-free tests passed")
+        print("ScreenQuickSplitProtocol: 8 hardware-free tests passed")
     }
 }
 #endif

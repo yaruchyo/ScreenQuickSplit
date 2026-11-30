@@ -67,6 +67,66 @@ private final class AttachmentFixture {
 
 @MainActor
 final class OutputAttachmentSessionTests: XCTestCase {
+    func testReplayedRoleUsesNormalAcquisitionAndVerifiedInverse() async throws {
+        let f = AttachmentFixture()
+        f.current.independent = true; f.current.isDesktop = false
+        XCTAssertFalse(f.session.isBound(f.current))
+        try await f.session.attach(f.identity) { f.current.canAcquire(allowRoleReplay: true) }
+        XCTAssertEqual(f.calls, ["role:true", "source:true", "presentation:true"])
+        XCTAssertTrue(f.session.isBound(f.current))
+        XCTAssertTrue(f.session.state.cleanupPending)
+        f.calls = []
+        try await f.release()
+        XCTAssertEqual(f.calls, ["presentation:false", "source:false", "role:false"])
+        XCTAssertTrue(f.current.restored)
+        XCTAssertFalse(f.session.state.cleanupPending)
+    }
+
+    func testReplayedRoleAcquisitionFailureStillOwnsItsInverse() async throws {
+        let f = AttachmentFixture()
+        f.current.independent = true; f.current.isDesktop = false
+        f.failAcquireRole = true
+        do {
+            try await f.session.attach(f.identity) { f.current.canAcquire(allowRoleReplay: true) }
+            XCTFail("Expected failed acquisition")
+        } catch {}
+        XCTAssertTrue(f.session.state.roleMayBeChanged)
+        XCTAssertTrue(f.session.state.cleanupPending)
+        f.failAcquireRole = false; f.calls = []
+        try await f.release()
+        XCTAssertEqual(f.calls, ["role:false"])
+        XCTAssertTrue(f.current.restored)
+        XCTAssertFalse(f.session.state.cleanupPending)
+    }
+
+    func testRemovalWhileWaitingForReplayCannotAcquireReplacement() async throws {
+        let f = AttachmentFixture()
+        f.current.independent = true; f.current.isDesktop = false; f.current.presentation = nil
+        f.onPause = {
+            f.session.invalidateDestination(f.identity.display)
+            f.current.presentation = false
+        }
+        do {
+            try await f.session.attach(f.identity) { f.current.canAcquire(allowRoleReplay: true) }
+            XCTFail("Expected cancelled acquisition")
+        } catch {}
+        XCTAssertTrue(f.calls.isEmpty)
+        XCTAssertNil(f.session.state.identity)
+    }
+
+    func testReconnectedIdentityCannotReviveRemovedLease() async throws {
+        let f = AttachmentFixture(); try await f.attach()
+        f.session.invalidateDestination(f.identity.display)
+        // The new endpoint happens to expose exactly the old metadata and role.
+        XCTAssertFalse(f.session.isBound(f.current))
+        try await f.release(removed: true)
+        try await f.release(removed: true)
+        XCTAssertTrue(f.calls.isEmpty)
+        XCTAssertNil(f.session.state.identity)
+        XCTAssertFalse(f.session.state.cleanupPending)
+        XCTAssertFalse(f.canRestore())
+    }
+
     func testNormalReleaseKeepsInverseOrdering() async throws {
         let f = AttachmentFixture(); try await f.attach()
         try await f.release()

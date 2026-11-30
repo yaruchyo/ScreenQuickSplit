@@ -47,6 +47,19 @@ final class ProtocolTests: XCTestCase {
         }
     }
 
+    func testCancelledActivationIsNotSuccessAndNeverHidesCleanupFailure() throws {
+        let cancellation: [String: Any] = ["ok": false, "command_cancelled": true,
+            "end_reason": "display-disconnected", "renderer_restart_required": true]
+        let reply = try SessionReply.decode(payload(cancellation))
+        XCTAssertFalse(reply.ok); XCTAssertFalse(reply.verifiedReady)
+        XCTAssertNil(reply.failure)
+        XCTAssertEqual(reply.endReason, .displayDisconnected)
+        var failed = cancellation; failed["fault"] = "Capture stop failed"
+        XCTAssertEqual(try SessionReply.decode(payload(failed)).failure, "Capture stop failed")
+        XCTAssertNotNil(try SessionReply.decode(payload(["ok": false, "command_cancelled": true])).failure)
+        XCTAssertNil(try SessionReply.decode(payload()).endReason)
+    }
+
     func testFragmentationAndMultipleFrames() throws {
         var framer = JSONLineFramer(maximumFrameBytes: 20)
         XCTAssertEqual(try framer.append(Data("{\"id\":".utf8)), [])

@@ -10,8 +10,7 @@ private let sessionDisplayChanged: CGDisplayReconfigurationCallBack = { display,
           CGDisplayCopyDisplayMode(display) == nil, let context else { return }
     let delegate = Unmanaged<SessionDelegate>.fromOpaque(context).takeUnretainedValue()
     Task { @MainActor in
-        delegate.backend.displayRemoved(display)
-        delegate.controller.healthCheck()
+        if delegate.backend.displayRemoved(display) { delegate.controller.destinationRemoved() }
         delegate.controller.screenParametersChanged()
     }
 }
@@ -50,6 +49,7 @@ final class SessionDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        Diagnostics.record("renderer-started", ["version": ProductIdentity.version, "build": ProductIdentity.build])
         if Array(CommandLine.arguments.dropFirst()) == ["--check-identity"] {
             // Observe the renamed helper's own window attribution without acquiring
             // an output or creating virtual displays. Never activate or accept input.
@@ -160,6 +160,11 @@ final class SessionDelegate: NSObject, NSApplicationDelegate {
         guard !closingTransport else { return }
         let command = request.command.rawValue
         var error: String?
+        var cancelled = false
+        if request.command != .status {
+            Diagnostics.record("native-session-request", ["request_id": request.id, "command": command,
+                "display_id": request.displayID as Any? ?? NSNull(), "phase": controller.phase.rawValue])
+        }
         do {
             guard !setupBusy || request.command == .status else { throw SplitError("Display setup is in progress.") }
             switch command {
@@ -199,21 +204,45 @@ final class SessionDelegate: NSObject, NSApplicationDelegate {
             case "release", "quit": try await controller.release()
             default: throw SplitError("Unknown native-session command.")
             }
-        } catch let failure { error = failure.localizedDescription }
+        } catch is SessionCore.SessionEndReason { cancelled = true }
+        catch let failure { error = failure.localizedDescription }
         // Setup receipts are independent of active-session health. Refresh them
         // only on idle status or after setup attempts (including failures).
         if !setupBusy, !controller.busy, !backend.observe().resources,
            [.status, .configureDisplay, .restoreDisplay].contains(request.command) {
             setupStatus = await displaySetup.inspect()
         }
-        // One synchronous snapshot scope for health, protocol and diagnostics.
+        let data = replyData(request, error: error, cancelled: cancelled)
+        if let data {
+            guard sendReply(data + Data([10])) else { requestTransportCleanup(); return }
+        }
+        if command == "quit" && error == nil {
+            closingTransport = true
+            // Cleanup is verified; diagnostic disk I/O must not hold up exit/restart.
+            NSApp.terminate(nil)
+        }
+    }
+
+    /// A synchronous snapshot: never retain cached observations across an await.
+    private func replyData(_ request: SessionRequest, error: String?, cancelled: Bool) -> Data? {
+        let command = request.command.rawValue
         backend.beginObservationDecision()
         defer { backend.endObservationDecision() }
         var result = controller.status()
         if setupBusy { result["busy"] = true }
         if let setupStatus, let encoded = try? JSONEncoder().encode(setupStatus),
            let object = try? JSONSerialization.jsonObject(with: encoded) { result["setup"] = object }
-        result["id"] = request.id; result["ok"] = error == nil
+        result["id"] = request.id; result["ok"] = error == nil && !cancelled
+        result["command_cancelled"] = cancelled
+        if let reason = controller.endReason {
+            // Core owns policy; the renderer maps the lifecycle outcome to IPC.
+            let wire: ScreenQuickSplitProtocol.SessionEndReason
+            switch reason {
+            case .displayDisconnected: wire = .displayDisconnected
+            case .outputChanged: wire = .outputChanged
+            }
+            result["end_reason"] = wire.rawValue
+        }
         result["accessibility"] = AXIsProcessTrusted()
         result["screen_recording"] = CGPreflightScreenCaptureAccess()
         result["monitors"] = backend.monitorRecords()
@@ -237,16 +266,14 @@ final class SessionDelegate: NSObject, NSApplicationDelegate {
             if error != nil { Diagnostics.record("configuration-failed", ["command": command,
                 "requested_split": request.split.map { ["numerator": $0.numerator, "denominator": $0.denominator] } as Any? ?? NSNull(),
                 "error": error as Any? ?? NSNull(), "observation": backend.diagnostic()]) }
-            Diagnostics.record("native-session-command", ["command": command, "ok": error == nil,
+            Diagnostics.record("native-session-command", ["request_id": request.id,
+                "command": command, "ok": error == nil && !cancelled, "cancelled": cancelled,
                 "stage": controller.stage, "phase": controller.phase.rawValue,
                 "window_warning": backend.windowWarning as Any? ?? NSNull(),
                 "error": error as Any? ?? NSNull(),
                 "timing": controller.timing as Any? ?? NSNull()])
         }
-        if let data = try? JSONSerialization.data(withJSONObject: result, options: [.sortedKeys]) {
-            guard sendReply(data + Data([10])) else { requestTransportCleanup(); return }
-        }
-        if command == "quit" && error == nil { NSApp.terminate(nil) }
+        return try? JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
     }
 }
 

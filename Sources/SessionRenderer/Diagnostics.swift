@@ -31,6 +31,7 @@ enum Diagnostics {
         var row = fields
         row["event"] = event
         row["time"] = formatter.string(from: time)
+        row["helper_pid"] = ProcessInfo.processInfo.processIdentifier
         guard var data = try? JSONSerialization.data(withJSONObject: row, options: [.sortedKeys]) else { return }
         data.append(10)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,

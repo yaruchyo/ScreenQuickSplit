@@ -92,4 +92,30 @@ final class OutputAttachmentStateTests: XCTestCase {
         XCTAssertNil(state.identity); XCTAssertFalse(state.cleanupPending)
         XCTAssertFalse(state.isBound(attached))
     }
+
+    func testRoleReplayRequiresExplicitCheckpointAndFreshUnpresentedIdentity() {
+        var replay = attached
+        replay.presentation = false
+        XCTAssertTrue(replay.unpresentedIndependent)
+        XCTAssertFalse(replay.bound)
+        XCTAssertFalse(replay.canAcquire(allowRoleReplay: false))
+        XCTAssertTrue(replay.canAcquire(allowRoleReplay: true))
+        XCTAssertTrue(extended.canAcquire(allowRoleReplay: false))
+        for invalid in 0..<6 {
+            var observation = replay
+            switch invalid {
+            case 0: observation.identityMatches = false
+            case 1: observation.independent = nil
+            case 2: observation.presentation = nil
+            case 3: observation.presentation = true
+            case 4: observation.isMirrored = true
+            default: observation.isDesktop = true
+            }
+            XCTAssertFalse(observation.unpresentedIndependent)
+            XCTAssertFalse(observation.canAcquire(allowRoleReplay: true))
+        }
+        replay.sourceIsExclusive = false
+        XCTAssertTrue(replay.unpresentedIndependent)
+        XCTAssertFalse(replay.canAcquire(allowRoleReplay: true))
+    }
 }

@@ -57,7 +57,7 @@ final class ProcessNameOutputAttachment: NativeOutputAttachment {
             isMirrored: CGDisplayIsInMirrorSet(identity.display) != 0)
     }
 
-    func attach(window: NSWindow, to display: CGDirectDisplayID) async throws {
+    func attach(window: NSWindow, to display: CGDirectDisplayID, allowRoleReplay: Bool) async throws {
         let interval = RendererTrace.begin("AttachOutput")
         defer { RendererTrace.end("AttachOutput", interval) }
         guard available else { throw SplitError(preflight["error"] as? String ?? "Output ABI unavailable.") }
@@ -76,7 +76,10 @@ final class ProcessNameOutputAttachment: NativeOutputAttachment {
             self.attachPreflight = raw
             self.attachPreflight["window_visible"] = window.isVisible
             let before = self.observation(identity, raw: raw)
-            return before.restored && before.sourceIsExclusive && raw["tv"] as? Bool == true
+            // isTV is absent while output-only. Eligibility was verified while
+            // extended by the same Prepare, before its virtual displays existed.
+            return before.canAcquire(allowRoleReplay: allowRoleReplay) &&
+                (raw["tv"] as? Bool == true || (allowRoleReplay && before.unpresentedIndependent))
         }
     }
 

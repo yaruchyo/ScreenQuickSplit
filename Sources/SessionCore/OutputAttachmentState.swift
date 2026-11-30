@@ -36,6 +36,15 @@ public struct OutputBindingObservation {
     public var restored: Bool {
         identityMatches && independent == false && presentation == false && isDesktop && !isMirrored
     }
+    /// WindowServer can replay this role when the same virtual monitors reappear.
+    /// It is only an acquisition candidate, never evidence of an attached source.
+    public var unpresentedIndependent: Bool {
+        identityMatches && independent == true && presentation == false && !isDesktop && !isMirrored
+    }
+
+    public func canAcquire(allowRoleReplay: Bool) -> Bool {
+        sourceIsExclusive && (restored || (allowRoleReplay && unpresentedIndependent))
+    }
     public var relinquished: Bool {
         // Native mirroring need not expose the target as an independent NSScreen.
         identityMatches && independent == false && presentation == false

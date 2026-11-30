@@ -125,8 +125,11 @@ final class RetainedSessionBackend: SessionBackend {
         lastScreenNotification = ProcessInfo.processInfo.systemUptime
     }
 
-    func displayRemoved(_ id: CGDirectDisplayID) {
-        guard id == target, original != nil else { return }
+    @discardableResult
+    func displayRemoved(_ id: CGDirectDisplayID) -> Bool {
+        // The publication lease also covers the read-only checkpoint before the
+        // saved layout exists. A remove there must cancel this Prepare too.
+        guard id == target, !destinationWasRemoved, original != nil || publication.lease != nil else { return false }
         // Only a qualified removal event revokes this destination generation;
         // output-only displays also disappear from ordinary desktop enumeration.
         destinationWasRemoved = true
@@ -134,6 +137,7 @@ final class RetainedSessionBackend: SessionBackend {
         externalOutputChanged = true
         invalidatePublication()
         Diagnostics.record("physical-destination-removed", diagnostic())
+        return true
     }
 
     func reconcileExternalArrangement() throws -> Bool {
@@ -269,8 +273,17 @@ final class RetainedSessionBackend: SessionBackend {
         guard saved.preserved() else {
             throw SplitError("Physical display configuration changed while inspecting windows. Retry preparation.")
         }
+        // Check before virtual creation: the OS may restore this target's old
+        // output-only role when the stable Presentation/Private identities return.
+        let serial = CGDisplaySerialNumber(target)
+        let before = ScreenQuickSplitOutputObserve(target, serial, 0) as? [String: Any] ?? [:]
+        guard serial != 0, before["known"] as? Bool == true, before["identity_matches"] as? Bool == true,
+              before["independent"] as? Bool == false, before["presentation"] as? Bool == false,
+              before["desktop"] as? Bool == true, before["tv"] as? Bool == true else {
+            throw SplitError("Preparation requires the selected display to be extended and output-eligible.")
+        }
         original = saved; self.laptop = laptop
-        targetSerial = CGDisplaySerialNumber(target)
+        targetSerial = serial
         targetVendor = CGDisplayVendorNumber(target)
         targetModel = CGDisplayModelNumber(target)
         var record = displayJSON(target)
@@ -278,17 +291,25 @@ final class RetainedSessionBackend: SessionBackend {
         record["product"] = CGDisplayModelNumber(target)
         record["output_eligible"] = (ScreenQuickSplitOutputDisplayRole(target) as? [String: Any])?["eligible"] ?? NSNull()
         physicalRecord = record
+        Diagnostics.record("prepare-physical-checkpoint", ["target": record, "role": before])
         requestedRefreshRate = .preferred(physicalHz: saved.entries.first { $0.id == target }?.mode?.refreshRate)
         attachmentSamples = 0; attachmentTotalSeconds = 0; attachmentMaximumSeconds = 0
         layout = SessionLayout.infer(laptop: CGDisplayBounds(laptop), target: CGDisplayBounds(target))
         laptopOrigin = try layout.origin(laptop: CGDisplayBounds(laptop).size, targetSize: geo.fullSize)
         desktops.append(try VirtualDesktop(index: 0, resolved: geo, refreshRate: requestedRefreshRate))
         desktops.append(try VirtualDesktop(index: 1, resolved: geo, refreshRate: requestedRefreshRate))
-        try await wait { self.desktops.allSatisfy { CGDisplayIsOnline($0.id) != 0 } }
-        try await wait { SessionTopology.modeInventoryReady(self.desktops, resolved: geo) }
+        try await wait {
+            try self.publication.require(preparationLease)
+            return self.desktops.allSatisfy { CGDisplayIsOnline($0.id) != 0 }
+        }
+        try await wait {
+            try self.publication.require(preparationLease)
+            return SessionTopology.modeInventoryReady(self.desktops, resolved: geo)
+        }
         try SessionTopology.validateModes(desktops, resolved: geo)
         try await wait {
-            self.requestedRefreshRate.select(availableRates: SessionTopology.availableRates(self.desktops, resolved: geo)) != nil
+            try self.publication.require(preparationLease)
+            return self.requestedRefreshRate.select(availableRates: SessionTopology.availableRates(self.desktops, resolved: geo)) != nil
         }
         try publication.require(preparationLease)
         guard let selected = requestedRefreshRate.select(
@@ -296,21 +317,16 @@ final class RetainedSessionBackend: SessionBackend {
             throw SplitError("No common refresh rate is available for all Full and Split modes.")
         }
         refreshRate = selected
-        guard nativeTargetAvailable(target), CGDisplayIsInMirrorSet(target) == 0,
-              SessionTopology.screens().contains(target) else {
-            throw SplitError("The physical display role changed while creating virtual desktops. Preparation was cancelled.")
-        }
+        try await requirePreparationTarget(target, stage: "sources-created")
         Diagnostics.record("session-refresh-rate-selected", ["requested_hz": requestedRefreshRate.rawValue,
             "selected_hz": refreshRate.rawValue, "fallback": refreshRate != requestedRefreshRate,
             "physical_output_verified": false])
         try SessionTopology.configure(desktops, laptop: laptop, mode: .full, resolved: geo,
                                        refreshRate: refreshRate, laptopOrigin: laptopOrigin, checkAttachment: {})
-        guard nativeTargetAvailable(target), CGDisplayIsInMirrorSet(target) == 0,
-              SessionTopology.screens().contains(target) else {
-            Diagnostics.record("prepare-destination-changed", diagnostic())
-            throw SplitError("Target display changed while creating virtual desktops. Preparation was cancelled.")
-        }
+        try await requirePreparationTarget(target, stage: "topology-configured")
         try await memory.initialPlacement(dell: target, presentation: desktops[0].id)
+        try publication.require(preparationLease)
+        try await requirePreparationTarget(target, stage: "windows-placed")
         guard let screen = NSScreen.screens.first(where: {
             ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == laptop
         }) else { throw SplitError("MacBook screen unavailable for carrier hosting.") }
@@ -327,13 +343,14 @@ final class RetainedSessionBackend: SessionBackend {
         carrier = window; composite = view
         window.orderBack(nil)
         carrierNumber = window.windowNumber; carrierFrame = window.frame
-        do { try await attachment.attach(window: window, to: target) }
+        do { try await attachment.attach(window: window, to: target, allowRoleReplay: true) }
         catch {
             var evidence = diagnostic()
             evidence["error"] = error.localizedDescription
             Diagnostics.record("output-attach-failed", evidence)
             throw error
         }
+        try publication.require(preparationLease)
         outputAcquired = true
         if SessionTopology.observed(desktops, laptop: laptop, resolved: geo, refreshRate: refreshRate) != .full {
             try SessionTopology.configure(desktops, laptop: laptop, mode: .full, resolved: geo,
@@ -344,12 +361,17 @@ final class RetainedSessionBackend: SessionBackend {
             }
         }
         try await memory.initialPlacement(dell: target, presentation: desktops[0].id)
+        try publication.require(preparationLease)
+        // Attachment may move the carrier as the target leaves the desktop set.
+        // Verify ownership here; positionCarrier below restores/validates geometry.
+        try ensureOutputOwnership()
         window.configurePresentation(attached: true)
         try positionCarrier()
         window.orderBack(nil)
         try ensureAttachment()
         try await wait {
-            SessionTopology.observed(self.desktops, laptop: laptop, resolved: geo, refreshRate: self.refreshRate) == .full
+            try self.publication.require(preparationLease)
+            return SessionTopology.observed(self.desktops, laptop: laptop, resolved: geo, refreshRate: self.refreshRate) == .full
         }
         try await publish(.full)
         if let current = SessionTopology.layout(desktops, laptop: laptop, resolved: geo, refreshRate: refreshRate) {
@@ -713,6 +735,42 @@ final class RetainedSessionBackend: SessionBackend {
     private func nativeTargetAvailable(_ id: CGDirectDisplayID) -> Bool {
         !destinationWasRemoved && CGDisplayIsOnline(id) != 0 && CGDisplaySerialNumber(id) == targetSerial &&
             CGDisplayVendorNumber(id) == targetVendor && CGDisplayModelNumber(id) == targetModel
+    }
+
+    /// Only used after this Prepare verified an extended, eligible target. Online
+    /// desktop enumeration is expected to exclude an independent output.
+    private func requirePreparationTarget(_ id: CGDirectDisplayID, stage: String) async throws {
+        guard let lease = publication.lease else { throw SplitError("Preparation was cancelled.") }
+        let started = ProcessInfo.processInfo.systemUptime
+        var evidence: [String: Any] = ["stage": stage, "target_id": id]
+        defer {
+            evidence["elapsed_ms"] = (ProcessInfo.processInfo.systemUptime - started) * 1000
+            Diagnostics.record("prepare-destination-check", evidence)
+        }
+        // MonitorPanel role notifications can trail CoreGraphics enumeration.
+        // Reuse the bounded configuration wait, not a fixed delay or a new retry loop.
+        try await wait {
+            try self.publication.require(lease)
+            let identityMatches = CGDisplaySerialNumber(id) == self.targetSerial &&
+                CGDisplayVendorNumber(id) == self.targetVendor && CGDisplayModelNumber(id) == self.targetModel
+            let online = CGDisplayIsOnline(id) != 0
+            let mirrored = CGDisplayIsInMirrorSet(id) != 0
+            let screenPresent = SessionTopology.screens().contains(id)
+            let role = ScreenQuickSplitOutputObserve(id, self.targetSerial ?? 0, 0) as? [String: Any] ?? [:]
+            let observed = OutputBindingObservation(
+                identityMatches: role["known"] as? Bool == true && role["identity_matches"] as? Bool == true,
+                sourceIsExclusive: false, independent: role["independent"] as? Bool,
+                presentation: role["presentation"] as? Bool, isDesktop: role["desktop"] as? Bool == true,
+                isMirrored: mirrored)
+            evidence.merge(["destination_removed": self.destinationWasRemoved, "identity_matches": identityMatches,
+                "online": online, "mirrored": mirrored, "screen_present": screenPresent,
+                "source_ids": self.desktops.map { $0.id }, "role": role,
+                "unpresented_role_replay": observed.unpresentedIndependent]) { _, next in next }
+            guard !self.destinationWasRemoved, identityMatches, !mirrored, observed.presentation != true else {
+                throw SplitError("The physical display role changed while creating virtual desktops. Preparation was cancelled.")
+            }
+            return (online && screenPresent && observed.restored) || observed.unpresentedIndependent
+        }
     }
 
     private func wait(_ check: () throws -> Bool) async throws {

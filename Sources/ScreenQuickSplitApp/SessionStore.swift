@@ -117,7 +117,11 @@ final class SessionStore {
     @ObservationIgnored private var cleanQuitAcknowledged = false
     @ObservationIgnored private var unexpectedExit = false
     @ObservationIgnored private var transportUnresolved = false
-    @ObservationIgnored private var commandError: String?
+    @ObservationIgnored private var commandError: String? {
+        // A local error replacing a cleanup error must not inherit its lifetime.
+        didSet { recoveryErrorGeneration = nil }
+    }
+    @ObservationIgnored private var recoveryErrorGeneration: Int?
     @ObservationIgnored private var transportError: String?
     @ObservationIgnored private var transientMessage: String?
     @ObservationIgnored private var timingStart: TimeInterval?
@@ -368,6 +372,7 @@ final class SessionStore {
         // A previous failed command remains visible as fault text after successful
         // rollback. A fresh idle status can authorize an explicit user retry.
         return connected && reply.ok && reply.permissionsGranted && reply.attachmentAvailable && reply.phase == "idle"
+            && reply.endReason == nil
             && selected?.outputEligible == true
             && !reply.resourcesRetained && !reply.busy && !reply.rendererRestartRequired && !restarting && !quitting
     }
@@ -409,6 +414,7 @@ final class SessionStore {
     private func confirmSplit(_ next: SessionReply) -> String? {
         guard let requestedSplit else { return nil }
         defer { self.requestedSplit = nil }
+        if next.commandCancelled == true, next.endReason != nil { return next.failure }
         guard next.ok, next.failure == nil, next.verifiedReady, next.mode == .split,
               let actual = next.split, let width = selected?.width,
               actual.matches(requestedSplit, totalWidth: width) else {
@@ -433,12 +439,21 @@ final class SessionStore {
         appliedSplit = next.verifiedReady ? next.split : nil
         let splitError = command == .split ? confirmSplit(next) : nil
         if command == .status && !next.rendererRestartRequired { restarting = false }
-        if let failure = next.failure ?? splitError { commandError = failure }
-        else if command != .status && !(command == .quit && restarting) { commandError = nil }
+        if let failure = next.failure ?? splitError {
+            commandError = failure
+            recoveryErrorGeneration = next.resourcesRetained && next.endReason != nil ? sessionGeneration : nil
+        } else if next.clean, next.phase == "idle", next.endReason != nil,
+                  recoveryErrorGeneration == sessionGeneration {
+            // Removal can refine outputChanged to displayDisconnected between polls.
+            // Only verified cleanup by the same helper resolves its recovery error.
+            commandError = nil
+        } else if command != .status && !(command == .quit && restarting) && next.endReason == nil {
+            commandError = nil
+        }
 
         // Captured monitor identity includes display ID and serial. Replugging the
         // same serial with a fresh endpoint still cancels its old enable intent.
-        let sessionLost = next.phase == "recovery-required" || next.rendererRestartRequired
+        let sessionLost = next.endReason != nil || next.phase == "recovery-required" || next.rendererRestartRequired
             || (previous?.resourcesRetained == true && !next.resourcesRetained)
         if sessionLost { cancelActivation(); requestToReplyMS = nil }
         if case .mode(_, let monitor) = queued, selected != monitor || !next.verifiedReady { cancelActivation() }
@@ -537,6 +552,7 @@ final class SessionStore {
         if let error = commandError, let transportError { message = "\(error)\n\(transportError)" }
         else if let error = transportError ?? commandError { message = error }
         else if let transientMessage { message = transientMessage }
+        else if let reply, reply.endReason != nil && retained { message = reply.message }
         else if !connected { message = "Connecting to \(ProductIdentity.helperDisplayName)…" }
         else if reply?.attachmentAvailable == false {
             message = reply?.message ?? "Output attachment is unavailable on this macOS build."

@@ -15,6 +15,13 @@
         try tests.testTimeoutKeepsMutationOwnedAndLateReplyCannotAutoSplit()
         try tests.testCleanReleaseRestartRequiresQuitAcknowledgementAndObservedExit()
         try tests.testFailedQuitOrMissingAcknowledgementNeverRestartsRenderer()
+        try tests.testReconnectReleasesAndRestartsIdleUntilNewToggle()
+        try tests.testDisconnectCancelsPrepareAndSplitRepliesWithoutFalseErrors()
+        try tests.testDisconnectCleanupErrorClearsOnlyAfterVerifiedRelease()
+        try tests.testNormalDisconnectDoesNotErasePreferenceSaveFailure()
+        try tests.testCleanupReasonCanChangeBeforeSuccessfulRelease()
+        try tests.testLateDisconnectDoesNotHidePreservedPreparationFault()
+        try tests.testNewLocalErrorDoesNotInheritCleanupErrorLifetime()
         try tests.testQuitDuringPrepareCancelsSplitAndWaitsForRendererExit()
         try tests.testPermissionsAreExplicitAndRecheckUsesCleanRestart()
         try tests.testSelectionPersistsAndNewSessionUsesNewDisplayID()
@@ -32,7 +39,7 @@
         try tests.testSplitPreferencesArePerMonitorAndSaveErrorsVisible()
         try tests.testConfirmedResizeDoesNotHideSettingsSaveFailure()
         try tests.testLegacySplitMigratesToCanonicalDictionaryWithoutLosingPreferences()
-        print("ScreenQuickSplitApp: 30 hardware-free tests passed")
+        print("ScreenQuickSplitApp: 37 hardware-free tests passed")
     }
 }
 #endif

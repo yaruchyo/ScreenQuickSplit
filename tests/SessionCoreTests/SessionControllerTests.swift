@@ -32,6 +32,9 @@ final class FakeSessionBackend: SessionBackend {
     var pauseInspection = false
     var inspecting: CheckedContinuation<Void, Never>?
     var windowWarning: String?
+    var pausePrepare = false
+    var preparing: CheckedContinuation<Void, Never>?
+    var prepareHasResources = true
 
     func beginPublication() { gate.open() }
     func invalidatePublication() { gate.invalidate(); visible = false; invalidations += 1 }
@@ -48,6 +51,12 @@ final class FakeSessionBackend: SessionBackend {
     }
     func prepare() async throws {
         try step("prepare")
+        if pausePrepare {
+            observation.resources = prepareHasResources
+            let lease = try XCTUnwrap(gate.lease)
+            await withCheckedContinuation { preparing = $0 }
+            try gate.require(lease)
+        }
         observation = SessionObservation(attached: true, topology: .full, framesReady: true,
                                          resources: true, carrierID: 123, displayIDs: [40, 41])
         if failAfterCreatingSources {
@@ -326,6 +335,8 @@ final class SessionControllerTests: XCTestCase {
         XCTAssertEqual(backend.reconcileCalls, reconciles)
         await controller.maintenance()
         XCTAssertEqual(controller.stage, "native-released-after-output-change")
+        XCTAssertEqual(controller.endReason, .outputChanged)
+        XCTAssertNil(controller.fault)
         XCTAssertTrue(controller.rendererRestartRequired)
         XCTAssertEqual(controller.status()["renderer_restart_required"] as? Bool, true)
         await controller.maintenance()
@@ -397,5 +408,196 @@ final class SessionControllerTests: XCTestCase {
         XCTAssertEqual(status["backend"] as? String, "native-session")
         XCTAssertEqual(status["physical_output_verified"] as? Bool, false)
         XCTAssertEqual(status["ready"] as? Bool, true)
+    }
+
+    func testDisconnectReleasesFullAndSplitExactlyOnceAndStaysIdle() async throws {
+        for split in [false, true] {
+            let backend = FakeSessionBackend()
+            backend.restoreNativeOnSwitchFailure = true
+            backend.requiresFreshRendererAfterRelease = true
+            let controller = SessionController(backend: backend)
+            try await controller.prepare()
+            if split { try await controller.switchMode(.split) }
+            controller.destinationRemoved()
+            let invalidations = backend.invalidations
+            controller.destinationRemoved()
+            XCTAssertEqual(backend.invalidations, invalidations)
+            XCTAssertNil(backend.gate.lease)
+            XCTAssertFalse(backend.visible)
+            await controller.maintenance()
+            XCTAssertEqual(controller.phase, .idle)
+            XCTAssertEqual(controller.endReason, .displayDisconnected)
+            XCTAssertNil(controller.fault)
+            XCTAssertFalse(backend.observation.resources)
+            XCTAssertTrue(backend.observation.displayIDs.isEmpty)
+            XCTAssertTrue(controller.rendererRestartRequired)
+            controller.screenParametersChanged() // Replug, including reused ID/serial.
+            await controller.maintenance()
+            await rejects { try await controller.prepare() }
+            XCTAssertEqual(backend.calls.filter { $0 == "release" }.count, 1)
+            XCTAssertEqual(backend.calls.filter { $0 == "prepare" }.count, 1)
+        }
+    }
+
+    func testDisconnectDuringPrepareCancelsBeforeAndAfterResourceAllocation() async throws {
+        for resources in [false, true] {
+            let backend = FakeSessionBackend()
+            backend.restoreNativeOnSwitchFailure = true
+            backend.requiresFreshRendererAfterRelease = true
+            backend.pausePrepare = true; backend.prepareHasResources = resources
+            let controller = SessionController(backend: backend)
+            let task = Task { try await controller.prepare() }
+            while backend.preparing == nil { await Task.yield() }
+            controller.destinationRemoved()
+            await controller.maintenance()
+            XCTAssertFalse(backend.calls.contains("release"), "The in-flight operation owns rollback")
+            backend.preparing?.resume()
+            do { try await task.value; XCTFail("Expected cancelled preparation") }
+            catch { XCTAssertEqual(error as? SessionEndReason, .displayDisconnected) }
+            XCTAssertEqual(controller.phase, .idle)
+            XCTAssertNil(controller.fault)
+            XCTAssertFalse(backend.observation.resources)
+            XCTAssertTrue(controller.rendererRestartRequired)
+            await controller.maintenance()
+            XCTAssertEqual(backend.calls.filter { $0 == "release" }.count, 1)
+        }
+    }
+
+    func testDisconnectDuringSwitchCannotPublishAndCleanupRemainsSerialized() async throws {
+        let backend = FakeSessionBackend()
+        backend.restoreNativeOnSwitchFailure = true
+        backend.requiresFreshRendererAfterRelease = true
+        let controller = SessionController(backend: backend)
+        try await controller.prepare()
+        backend.pauseConfigure = true; backend.pauseRelease = true
+        let task = Task { try await controller.switchMode(.split) }
+        while backend.configured == nil { await Task.yield() }
+        controller.destinationRemoved()
+        backend.configured?.resume()
+        while backend.releasing == nil { await Task.yield() }
+        controller.screenParametersChanged()
+        await controller.maintenance()
+        await rejects { try await controller.prepare() }
+        XCTAssertTrue(controller.busy)
+        XCTAssertEqual(controller.phase, .releasing)
+        XCTAssertFalse(backend.calls.contains("publish"))
+        backend.releasing?.resume()
+        do { try await task.value; XCTFail("Expected cancelled switch") }
+        catch { XCTAssertEqual(error as? SessionEndReason, .displayDisconnected) }
+        XCTAssertEqual(controller.phase, .idle)
+        XCTAssertNil(controller.fault)
+        XCTAssertNil(controller.timing)
+        XCTAssertEqual(backend.calls.filter { $0 == "release" }.count, 1)
+    }
+
+    func testDisconnectCleanupFailureRetriesAndClearsOnlyAfterConfirmedRelease() async throws {
+        let backend = FakeSessionBackend()
+        backend.restoreNativeOnSwitchFailure = true
+        backend.requiresFreshRendererAfterRelease = true
+        let controller = SessionController(backend: backend, now: { backend.clock })
+        try await controller.prepare()
+        controller.destinationRemoved(); backend.failing = "release"
+        await controller.maintenance()
+        XCTAssertEqual(controller.phase, .recoveryRequired)
+        XCTAssertTrue(backend.observation.resources)
+        XCTAssertTrue(controller.fault?.contains("injected release failure") == true)
+        XCTAssertFalse(controller.rendererRestartRequired)
+        let fault = controller.fault, calls = backend.calls
+        await controller.maintenance()
+        XCTAssertEqual(backend.calls, calls)
+        backend.clock += 3; await controller.maintenance()
+        XCTAssertEqual(controller.fault, fault)
+        backend.failing = nil
+        controller.screenParametersChanged(); backend.clock += 0.3
+        await controller.maintenance()
+        XCTAssertEqual(controller.phase, .idle)
+        XCTAssertNil(controller.fault)
+        XCTAssertTrue(controller.rendererRestartRequired)
+        XCTAssertEqual(backend.calls.filter { $0 == "prepare" }.count, 1)
+    }
+
+    func testRemovalDuringExplicitReleaseUsesTheRunningCleanup() async throws {
+        let backend = FakeSessionBackend()
+        backend.restoreNativeOnSwitchFailure = true
+        backend.requiresFreshRendererAfterRelease = true
+        let controller = SessionController(backend: backend)
+        try await controller.prepare(); backend.pauseRelease = true
+        let task = Task { try await controller.release() }
+        while backend.releasing == nil { await Task.yield() }
+        controller.destinationRemoved()
+        await controller.maintenance()
+        XCTAssertEqual(controller.phase, .releasing)
+        XCTAssertTrue(controller.busy)
+        backend.releasing?.resume()
+        try await task.value
+        XCTAssertEqual(controller.phase, .idle)
+        XCTAssertNil(controller.fault)
+        XCTAssertEqual(controller.endReason, .displayDisconnected)
+        XCTAssertEqual(backend.calls.filter { $0 == "release" }.count, 1)
+    }
+
+    func testLateRemovalDoesNotEraseOriginalPreparationFailure() async throws {
+        let backend = FakeSessionBackend()
+        backend.restoreNativeOnSwitchFailure = true
+        backend.failAfterCreatingSources = true; backend.failing = "release"
+        let controller = SessionController(backend: backend, now: { backend.clock })
+        await rejects { try await controller.prepare() }
+        controller.destinationRemoved()
+        XCTAssertTrue(controller.fault?.contains("source_exclusive=false") == true)
+        backend.failing = nil
+        await controller.maintenance()
+        XCTAssertEqual(controller.phase, .idle)
+        XCTAssertTrue(controller.fault?.contains("source_exclusive=false") == true)
+    }
+
+    func testOutputLossAtSwitchEntryCancelsWithoutMutatingThenReleases() async throws {
+        let backend = FakeSessionBackend()
+        backend.restoreNativeOnSwitchFailure = true
+        let controller = SessionController(backend: backend)
+        try await controller.prepare(); backend.outputLost = true
+        do { try await controller.switchMode(.split); XCTFail("Expected cancelled switch") }
+        catch { XCTAssertEqual(error as? SessionEndReason, .outputChanged) }
+        XCTAssertFalse(backend.calls.contains("configure"))
+        await controller.maintenance()
+        XCTAssertEqual(controller.phase, .idle)
+        XCTAssertNil(controller.fault)
+    }
+
+    func testInterruptedPrepareAndSwitchRetainFailedCleanupForRetry() async throws {
+        for duringPrepare in [true, false] {
+            let backend = FakeSessionBackend()
+            backend.restoreNativeOnSwitchFailure = true
+            backend.requiresFreshRendererAfterRelease = true
+            let controller = SessionController(backend: backend, now: { backend.clock })
+            if duringPrepare { backend.pausePrepare = true }
+            else { try await controller.prepare(); backend.pauseConfigure = true }
+            let task = Task {
+                if duringPrepare { try await controller.prepare() }
+                else { try await controller.switchMode(.split) }
+            }
+            while duringPrepare ? backend.preparing == nil : backend.configured == nil { await Task.yield() }
+            controller.destinationRemoved()
+            backend.failing = "release"
+            if duringPrepare { backend.preparing?.resume() }
+            else { backend.configured?.resume() }
+            await rejects { try await task.value }
+            XCTAssertEqual(controller.phase, .recoveryRequired)
+            XCTAssertFalse(controller.busy)
+            XCTAssertTrue(backend.observation.resources)
+            XCTAssertNil(backend.gate.lease)
+            XCTAssertFalse(controller.rendererRestartRequired)
+            XCTAssertTrue(controller.fault?.contains("injected release failure") == true)
+            XCTAssertEqual(backend.inputFinished, duringPrepare ? 0 : 1)
+            await controller.maintenance()
+            XCTAssertEqual(backend.calls.filter { $0 == "release" }.count, 1, "Respect retry backoff")
+            backend.failing = nil; backend.clock += 3
+            await controller.maintenance()
+            XCTAssertEqual(controller.phase, .idle)
+            XCTAssertNil(controller.fault)
+            XCTAssertFalse(backend.observation.resources)
+            XCTAssertTrue(controller.rendererRestartRequired)
+            XCTAssertEqual(backend.calls.filter { $0 == "release" }.count, 2)
+            XCTAssertEqual(backend.calls.filter { $0 == "prepare" }.count, 1)
+        }
     }
 }
