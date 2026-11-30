@@ -13,6 +13,7 @@ Run from repository root; inspect the relevant script for options and side effec
 | One tooling suite | `uv run python -B -m pytest -q tests/tooling/<file>` |
 | Lint | `uv run ruff check tools tests/tooling .agents/skills/*/scripts` |
 | Signed release build | `python3 -B tools/build.py` ([builder](../../../tools/build.py)) |
+| Preview DMG / release identity | [packager](../../../tools/package_dmg.py), [metadata](../../../tools/release_metadata.py), [release guide](../../../docs/releasing.md) |
 | Authorized installation | `python3 -B tools/install.py` ([installer](../../../tools/install.py)) |
 | Signing configuration | [signing.py](../../../tools/signing.py), [setup_signing.py](../../../tools/setup_signing.py) |
 | Skill links/frontmatter only | `python3 -B .agents/skills/screenquicksplit-development/scripts/validate_repository.py` |
@@ -22,6 +23,11 @@ to the changed boundary in [tests](../../../tests/); reuse existing fixtures.
 Prefer observable outcomes and concrete regressions over mocks that repeat code.
 Keep distinct failure cases for publication, recovery and installation rollback.
 Compare packaging metadata to its source rather than hard-coding each release.
+
+Preview CI uses explicit ad-hoc signing and never grants runtime compatibility.
+Native setup tests redirect every effect to temporary repository build folders;
+they must never invoke administrator authorization or write `/Library`. DMG checks
+mount read-only and verify app/helper signatures and architecture before publishing.
 
 For split changes, use App tests for intent/persistence and Core tests for geometry
 and transitions. Register new App/Protocol test methods in their explicit CLT runners

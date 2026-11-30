@@ -14,6 +14,8 @@ Adjust their proportions. Share one workspace. Return to full width with one tog
 
 [Overview](#overview) · [Comparison](#comparison) · [Architecture](#architecture) · [Compatibility](#compatibility) · [Setup](#setup) · [Development](#development)
 
+**[Download technical previews](https://github.com/yaruchyo/ScreenQuickSplit/releases)** · [Installation guide](docs/installation.md)
+
 </div>
 
 ## Overview
@@ -149,13 +151,25 @@ See [`ScreenQuickSplitOutputBridge.m`](Sources/OutputBridge/ScreenQuickSplitOutp
 | **Monitor configuration** | PIP/PBP and Screen Partition off; extended desktop before activation |
 | **Other displays** | Additional ordinary external monitors are rejected during preparation |
 | **Permissions** | Accessibility and Screen Recording for **Screen Quick Split Helper** |
-| **Output prerequisite** | Eligible display-role classification; the included setup utility is Dell-specific |
+| **Output prerequisite** | Eligible display-role classification; first-run Setup configures/restores the Dell prerequisite |
 
 Monitor discovery and dimensions are generalized in code. Other brands, scaled/HiDPI targets, and broader display configurations have not been validated. The Swift package's deployment minimum is not the output backend's runtime support.
 
 The recorded 0.5.4 development trial exercised 74/26, 50/50, and custom 65/35 with unchanged virtual-display IDs. macOS rejected the 344 × 1440 Private mode requested by 90/10; the final attempt was declined before changing the working session. The subsequent 0.5.5 refactor passed hardware-free and installed-helper checks, but that live resize sequence was not repeated for 0.5.5. See [recorded validation](.agents/skills/screenquicksplit-macos/references/split-validation.md).
 
 ## Setup
+
+### Install a downloadable preview
+
+When published, [GitHub Releases](https://github.com/yaruchyo/ScreenQuickSplit/releases) provides an
+Apple Silicon DMG and checksum. Copy the app to Applications, then use **Setup…** for
+compatibility checks, administrator-authorized display configuration, restoration,
+and helper permissions. Running the packaged app requires no Python or compiler tools.
+
+These builds are **ad-hoc signed and not notarized**. macOS may require explicit
+launch approval for both the app and its embedded helper; updates can require
+permission grants again. See the [installation guide](docs/installation.md) for
+the workflow, limits, and how to restore the original display configuration.
 
 ### Build and install
 
@@ -187,33 +201,13 @@ The installer places the application in `/Applications`. Build and installation 
 
 ### Configure the verified Dell setup
 
-The attachment path requires the Dell to have the eligible TV-role classification. [`tools/display_role.py`](tools/display_role.py) manages a model-specific display override and preserves a rollback receipt.
+Open **Setup…** for display configuration, restoration, and helper permissions.
+Follow the [installation guide](docs/installation.md#first-run-setup), which also
+covers reconnecting, permission rechecks, and uninstalling.
 
-Build the probe and inspect the current classification:
-
-```sh
-python3 -B tools/display_role.py build
-python3 -B tools/display_role.py status
-```
-
-If `classification_gate_passed` is false, prepare the backup and install the prerequisite:
-
-```sh
-python3 -B tools/display_role.py prepare
-python3 -B tools/display_role.py install
-```
-
-Run as your normal user; installation requests administrator authorization. Reconnect the display and check `status` again. An installed override is not proof that macOS has adopted it: the runtime classification must pass before attachment can succeed.
-
-The override is model-wide and persists independently of an app session. To undo it after releasing the session and quitting the app:
-
-```sh
-python3 -B tools/display_role.py restore
-```
-
-### Grant permissions and activate
-
-Open **Screen Quick Split** from Applications. Choose **Grant permissions**, enable Accessibility and Screen Recording for **Screen Quick Split Helper**, then choose **Restart / recheck** if needed.
+[`tools/display_role.py`](tools/display_role.py) remains available for source-based
+maintenance using the same receipt and lock. Its reinstall behavior differs from
+the app; see [maintenance notes](docs/installation.md#source-based-maintenance).
 
 ## Usage
 
@@ -255,5 +249,14 @@ uv run python -B tools/test.py
 ```
 
 The runner selects XCTest or the Command Line Tools runners and includes architecture and repository-navigation checks. Live display behavior requires separate validation on the target setup.
+
+To build an ad-hoc-signed DMG locally:
+
+```sh
+CODE_SIGN_IDENTITY=- python3 -B tools/build.py
+python3 -B tools/package_dmg.py
+```
+
+See [releasing](docs/releasing.md) for version validation, GitHub Actions, and prerelease publication.
 
 See the [product contract](.agents/skills/screenquicksplit-context/references/product.md), [architecture guidance](.agents/skills/screenquicksplit-architecture/SKILL.md), and [open technical decisions](OpenQuestions.md) for implementation context.

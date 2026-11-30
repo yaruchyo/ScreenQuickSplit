@@ -1,0 +1,51 @@
+name: Build technical preview
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: preview-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  preview:
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+      CODE_SIGN_IDENTITY: '-'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - uses: astral-sh/setup-uv@94527f2e458b27549849d47d273a16bec83a01e9 # v7
+      - name: Verify toolchain and metadata
+        run: |
+          test "$(uname -m)" = arm64
+          xcrun swift --version
+          python3 -B tools/release_metadata.py
+      - name: Hardware-free tests
+        run: uv run --locked python -B tools/test.py
+      - name: Lint
+        run: uv run --locked ruff check tools tests/tooling .agents/skills/*/scripts
+      - name: Build and verify DMG
+        run: |
+          python3 -B tools/build.py
+          python3 -B tools/package_dmg.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ScreenQuickSplit-arm64-preview
+          path: |
+            dist/ScreenQuickSplit-*-arm64.dmg
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
