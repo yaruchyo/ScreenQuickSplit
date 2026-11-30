@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 import ScreenQuickSplitProtocol
 
 struct MainView: View {
@@ -8,18 +9,21 @@ struct MainView: View {
         let state = store.state
         VStack(alignment: .leading, spacing: 20) {
             VStack(alignment: .leading, spacing: 6) {
-                Text("DELL U3425WE / MACOS").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                Text("SCREEN QUICK SPLIT").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 Text("A little space for you.").font(.largeTitle.bold())
                 Text("Full-width focus. One-toggle presentations.").foregroundStyle(.secondary)
             }
-            LayoutPreview(mode: state.mode)
+            MonitorPicker(store: store)
+            LayoutPreview(store: store)
+            SplitPresetBar(store: store)
             GroupBox {
                 VStack(alignment: .leading, spacing: 12) {
                     Toggle(isOn: Binding(get: { store.state.presentationEnabled },
                                          set: { store.setPresentationEnabled($0) })) {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("Presentation mode").font(.title3.weight(.semibold))
-                            Text("One Thunderbolt · 2560 + 880").font(.caption).foregroundStyle(.secondary)
+                            let dims = store.splitDimensions
+                            Text("One cable · \(dims.0) + \(dims.1)").font(.caption).foregroundStyle(.secondary)
                         }
                     }
                     .toggleStyle(.switch)
@@ -39,7 +43,8 @@ struct MainView: View {
                 .frame(maxWidth: .infinity, minHeight: 38, alignment: .leading)
                 .accessibilityIdentifier("session-message")
             HStack {
-                MonitorPicker(store: store)
+                Text(state.selectedMonitor?.name ?? "No display selected").foregroundStyle(.secondary)
+                Spacer()
                 Button(state.permissionsGranted || state.resourcesRetained ? "Refresh" : "Restart / recheck") { store.refresh() }
                     .disabled(!state.canRecheck)
             }
@@ -56,43 +61,128 @@ struct MainView: View {
             }
             Divider()
             VStack(alignment: .leading, spacing: 5) {
-                Text("Share ‘\(ProductIdentity.presentationName)’ in your meeting app.")
-                Text("Keep the monitor’s PIP/PBP off. Release the native session to restore ordinary desktops.")
+                Text("Share '\(ProductIdentity.presentationName)' in your meeting app.")
+                Text("Keep the monitor's PIP/PBP off. Release the native session to restore ordinary desktops.")
                 Text("\(ProductIdentity.name) \(ProductIdentity.version) · \(state.phase) · Panel latency unverified")
             }.font(.caption).foregroundStyle(.secondary)
         }
         .padding(28)
-        .frame(minWidth: 620, idealWidth: 680, minHeight: 590)
+        .frame(minWidth: 620, idealWidth: 680, minHeight: 640)
     }
 }
 
 private struct LayoutPreview: View {
-    let mode: WorkspaceMode
+    let store: SessionStore
+
+    private var caption: String {
+        if store.state.busy { return "Applying layout…" }
+        if store.editingSplit || store.splitIsPending { return "Preview · release the divider to apply" }
+        if store.state.presentationEnabled { return "Split active · drag the divider to resize" }
+        return "Split preview · enable Presentation mode to use this layout"
+    }
+
     var body: some View {
-        GeometryReader { geometry in
-            HStack(spacing: 6) {
-                panel(mode == .split ? "Presentation" : mode == .full ? "Full width" : "Native desktop",
-                      subtitle: mode == .split ? "2560 × 1440" : "3440 × 1440", color: .green.opacity(0.22))
-                if mode == .split {
-                    panel("Private", subtitle: "880 × 1440", color: .yellow.opacity(0.25))
-                        .frame(width: (geometry.size.width - 24) * 0.256)
+        VStack(alignment: .leading, spacing: 9) {
+            GeometryReader { geometry in
+                let width = geometry.size.width
+                let divider = width * store.splitFraction
+                let dimensions = store.splitDimensions
+                let height = store.state.selectedMonitor?.height ?? 0
+                ZStack(alignment: .leading) {
+                    HStack(spacing: 0) {
+                        panel("Presentation", width: dimensions.0, height: height,
+                              color: Color.accentColor.opacity(0.12), compact: divider < 110)
+                            .frame(width: divider)
+                        panel("Private", width: dimensions.1, height: height,
+                              color: Color.secondary.opacity(0.08), compact: width - divider < 110)
+                            .frame(width: width - divider)
+                    }
+                    ZStack {
+                        Rectangle().fill(Color.primary.opacity(0.3)).frame(width: 1)
+                        RoundedRectangle(cornerRadius: 5)
+                            .fill(Color(nsColor: .controlBackgroundColor))
+                            .frame(width: 14, height: 38)
+                            .overlay(Image(systemName: "line.3.horizontal")
+                                .font(.system(size: 9, weight: .semibold)).rotationEffect(.degrees(90)))
+                            .shadow(color: .black.opacity(0.16), radius: 3, y: 1)
+                    }
+                    .frame(width: 28, height: geometry.size.height)
+                    .contentShape(Rectangle())
+                    .offset(x: divider - 14)
+                    .onHover { over in
+                        if over && store.canEditSplit { NSCursor.resizeLeftRight.set() }
+                        else { NSCursor.arrow.set() }
+                    }
+                    .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .named("partition-preview"))
+                        .onChanged { value in store.setSplitFraction(value.location.x / max(1, width)) }
+                        .onEnded { _ in store.commitSplit() })
+                    .allowsHitTesting(store.canEditSplit)
+                    .accessibilityElement()
+                    .accessibilityLabel("Workspace divider")
+                    .accessibilityValue(store.currentSplit.percentLabel)
+                    .accessibilityHint("Adjusts Presentation and Private workspace widths")
+                    .accessibilityAdjustableAction { direction in
+                        let step = direction == .increment ? 0.01 : -0.01
+                        store.setSplitFraction(store.splitFraction + step)
+                        store.commitSplit()
+                    }
+                    .accessibilityIdentifier("workspace-divider")
+                }
+                .coordinateSpace(name: "partition-preview")
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.primary.opacity(0.14)))
+            }
+            .frame(height: 158)
+            Text(caption).font(.caption).foregroundStyle(.secondary)
+        }
+        .onExitCommand { store.cancelSplitEditing() }
+    }
+    private func panel(_ title: String, width: Int, height: Int, color: Color, compact: Bool) -> some View {
+        VStack(spacing: 6) {
+            Text(title).font(compact ? .caption : .headline).lineLimit(1).minimumScaleFactor(0.65)
+            Text(height > 0 ? (compact ? "\(width)\n× \(height)" : "\(width) × \(height)") : "—")
+                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                .multilineTextAlignment(.center).minimumScaleFactor(0.7)
+        }
+        .padding(.horizontal, 10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(color)
+    }
+}
+
+struct SplitPresetBar: View {
+    let store: SessionStore
+    private let presets: [(String, SplitConfiguration)] = [
+        ("50 / 50", .fiftyFifty),
+        ("74 / 26", .seventyFourTwentySix),
+        ("90 / 10", .ninetyTen),
+    ]
+
+    var body: some View {
+        HStack {
+            HStack(spacing: 3) {
+                ForEach(presets, id: \.0) { label, config in
+                    let selected = store.currentSplit.matches(config, totalWidth: store.state.selectedMonitor?.width ?? 3440)
+                    Button { store.selectSplit(config) } label: {
+                        Text(label).font(.callout.weight(selected ? .semibold : .regular)).monospacedDigit()
+                            .frame(width: 82, height: 28)
+                            .foregroundStyle(selected ? Color.accentColor : Color.primary)
+                            .background(selected ? Color(nsColor: .controlBackgroundColor) : Color.clear,
+                                        in: RoundedRectangle(cornerRadius: 6))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    .accessibilityIdentifier("split-preset-\(config.numerator)-\(config.denominator)")
                 }
             }
-            .padding(9)
-            .background(Color.primary.opacity(0.85), in: RoundedRectangle(cornerRadius: 12))
+            .padding(3)
+            .background(Color.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 9))
+            .disabled(!store.canEditSplit)
+            Spacer()
+            if !presets.contains(where: { store.currentSplit.matches($0.1, totalWidth: store.state.selectedMonitor?.width ?? 3440) }) {
+                Text("Custom · \(store.currentSplit.percentLabel)").font(.caption).foregroundStyle(.secondary)
+            }
         }
-        .frame(height: 136)
-        .accessibilityElement(children: .combine)
-    }
-    private func panel(_ title: String, subtitle: String, color: Color) -> some View {
-        VStack(spacing: 8) {
-            Text(title).font(.headline)
-            Text(subtitle).font(.caption)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(.background)
-        .overlay(color)
-        .clipShape(RoundedRectangle(cornerRadius: 5))
     }
 }
 

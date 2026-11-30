@@ -5,8 +5,8 @@ public enum ProductIdentity {
     public static let bundleName = "Screen Quick Split.app"
     public static let presentationName = "Screen Quick Split Presentation"
     public static let privateName = "Screen Quick Split Private"
-    public static let version = "0.5.3"
-    public static let build = "9"
+    public static let version = "0.5.4"
+    public static let build = "10"
     public static let applicationID = "local.screenquicksplit.app"
     public static let helperName = "ScreenQuickSplitHelper"
     public static let helperDisplayName = "Screen Quick Split Helper"
@@ -29,10 +29,11 @@ public struct SessionRequest: Codable, Equatable, Sendable {
     public let id: Int
     public let command: SessionCommand
     public let displayID: UInt32?
-    enum CodingKeys: String, CodingKey { case id, command; case displayID = "display_id" }
+    public let split: SplitConfiguration?
+    enum CodingKeys: String, CodingKey { case id, command; case displayID = "display_id"; case split }
 
-    public init(id: Int, command: SessionCommand, displayID: UInt32? = nil) {
-        self.id = id; self.command = command; self.displayID = displayID
+    public init(id: Int, command: SessionCommand, displayID: UInt32? = nil, split: SplitConfiguration? = nil) {
+        self.id = id; self.command = command; self.displayID = displayID; self.split = split
     }
 
     public func frame() throws -> Data {
@@ -54,8 +55,66 @@ public struct SessionRequest: Codable, Equatable, Sendable {
 public struct Monitor: Codable, Equatable, Identifiable, Sendable {
     public let id: UInt32
     public let serial: UInt32
-    public init(id: UInt32, serial: UInt32) { self.id = id; self.serial = serial }
-    public var label: String { "Dell U3425WE · \(serial)" }
+    public let name: String?
+    public let width: Int?
+    public let height: Int?
+    public init(id: UInt32, serial: UInt32, name: String? = nil, width: Int? = nil, height: Int? = nil) {
+        self.id = id; self.serial = serial; self.name = name; self.width = width; self.height = height
+    }
+    public var label: String {
+        let display = name ?? "Display"
+        let dims = width.flatMap { w in height.map { h in " · \(w)×\(h)" } } ?? ""
+        return "\(display)\(dims) · \(serial)"
+    }
+}
+
+public struct SplitConfiguration: Codable, Equatable, Sendable {
+    public let numerator: Int
+    public let denominator: Int
+
+    public init(numerator: Int, denominator: Int) {
+        precondition(numerator > 0 && denominator <= 1_000_000 && numerator < denominator)
+        self.numerator = numerator; self.denominator = denominator
+    }
+
+    private enum CodingKeys: String, CodingKey { case numerator, denominator }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        let n = try values.decode(Int.self, forKey: .numerator)
+        let d = try values.decode(Int.self, forKey: .denominator)
+        guard n > 0, n < d, d <= 1_000_000 else { throw ProtocolFailure.invalidEnvelope }
+        self.init(numerator: n, denominator: d)
+    }
+
+    public var fraction: Double { Double(numerator) / Double(denominator) }
+
+    public static func custom(fraction: Double) -> Self {
+        let value = fraction.isFinite ? min(0.95, max(0.05, fraction)) : Self.default.fraction
+        return Self(numerator: Int((value * 10_000).rounded()), denominator: 10_000)
+    }
+
+    public func matches(_ other: Self, totalWidth: Int) -> Bool {
+        presentationWidth(totalWidth: totalWidth) == other.presentationWidth(totalWidth: totalWidth)
+    }
+
+    public static let fiftyFifty = SplitConfiguration(numerator: 1, denominator: 2)
+    public static let seventyFourTwentySix = SplitConfiguration(numerator: 32, denominator: 43)
+    public static let ninetyTen = SplitConfiguration(numerator: 9, denominator: 10)
+    public static let `default` = seventyFourTwentySix
+
+    public func presentationWidth(totalWidth: Int) -> Int {
+        Int((Double(totalWidth) * Double(numerator) / Double(denominator)).rounded())
+    }
+
+    public func privateWidth(totalWidth: Int) -> Int {
+        totalWidth - presentationWidth(totalWidth: totalWidth)
+    }
+
+    public var percentLabel: String {
+        let pct = Int((Double(numerator) / Double(denominator) * 100).rounded())
+        return "\(pct) / \(100 - pct)"
+    }
 }
 
 public enum WorkspaceMode: String, Codable, Sendable { case full, split, unknown }
@@ -85,9 +144,11 @@ public struct SessionReply: Codable, Equatable, Sendable {
     public let fault: String?
     public let error: String?
     public let provider: String?
+    /// The helper's confirmed geometry ratio, never the UI's uncommitted draft.
+    public let split: SplitConfiguration?
 
     enum CodingKeys: String, CodingKey {
-        case id, ok, backend, phase, stage, busy, ready, mode, attachment, accessibility, monitors, message, fault, error, provider
+        case id, ok, backend, phase, stage, busy, ready, mode, attachment, accessibility, monitors, message, fault, error, provider, split
         case protocolVersion = "protocol", attachmentAvailable = "attachment_available"
         case framesReady = "frames_ready", resourcesRetained = "resources_retained"
         case rendererRestartRequired = "renderer_restart_required", screenRecording = "screen_recording"
@@ -147,10 +208,11 @@ public struct RequestCorrelation: Sendable {
     public private(set) var pending: SessionRequest?
     private var nextID = 0
     public init() {}
-    public mutating func begin(_ command: SessionCommand, displayID: UInt32? = nil) throws -> SessionRequest {
+    public mutating func begin(_ command: SessionCommand, displayID: UInt32? = nil,
+                              split: SplitConfiguration? = nil) throws -> SessionRequest {
         guard pending == nil else { throw ProtocolFailure.requestInFlight }
         nextID += 1
-        let request = SessionRequest(id: nextID, command: command, displayID: displayID)
+        let request = SessionRequest(id: nextID, command: command, displayID: displayID, split: split)
         pending = request
         return request
     }

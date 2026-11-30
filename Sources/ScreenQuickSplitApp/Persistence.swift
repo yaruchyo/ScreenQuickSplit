@@ -6,11 +6,27 @@ struct AppSettings: Codable, Equatable {
     let serviceTag: String?
     let schema: Int
     let monitorSerial: UInt32?
+    let splitNumerator: Int?
+    let splitDenominator: Int?
+    let splits: [String: SplitConfiguration]?
     enum CodingKeys: String, CodingKey {
-        case schema; case serviceTag = "service_tag", monitorSerial = "monitor_serial"
+        case schema; case serviceTag = "service_tag"; case monitorSerial = "monitor_serial"
+        case splitNumerator = "split_numerator"; case splitDenominator = "split_denominator"
+        case splits
     }
-    init(serviceTag: String? = nil, schema: Int = 1, monitorSerial: UInt32? = nil) {
+    init(serviceTag: String? = nil, schema: Int = 1, monitorSerial: UInt32? = nil,
+         split: SplitConfiguration? = nil, splits: [String: SplitConfiguration]? = nil) {
         self.serviceTag = serviceTag; self.schema = schema; self.monitorSerial = monitorSerial
+        self.splitNumerator = split?.numerator; self.splitDenominator = split?.denominator
+        self.splits = splits
+    }
+    var split: SplitConfiguration? {
+        guard let n = splitNumerator, let d = splitDenominator, n > 0, d <= 1_000_000, n < d else { return nil }
+        return SplitConfiguration(numerator: n, denominator: d)
+    }
+
+    func split(for serial: UInt32) -> SplitConfiguration {
+        splits?[String(serial)] ?? (serial == monitorSerial ? split : nil) ?? .default
     }
 }
 

@@ -13,11 +13,13 @@ public struct SessionObservation {
     public var resources: Bool
     public var carrierID: UInt32?
     public var displayIDs: [UInt32]
+    public var geometry: Geometry.Resolved?
 
     public init(attached: Bool, topology: WorkspaceMode?, framesReady: Bool, resources: Bool,
-                carrierID: UInt32?, displayIDs: [UInt32]) {
+                 carrierID: UInt32?, displayIDs: [UInt32], geometry: Geometry.Resolved? = nil) {
         self.attached = attached; self.topology = topology; self.framesReady = framesReady
         self.resources = resources; self.carrierID = carrierID; self.displayIDs = displayIDs
+        self.geometry = geometry
     }
 
     public func ready(for mode: WorkspaceMode) -> Bool {
@@ -28,7 +30,7 @@ public struct SessionObservation {
 public struct SessionOutputOwnershipLost: LocalizedError {
     public init() {}
     public var errorDescription: String? {
-        "The Dell output connection changed outside Screen Quick Split. Composition has stopped."
+        "The output connection changed outside Screen Quick Split. Composition has stopped."
     }
 }
 
@@ -50,10 +52,10 @@ public protocol SessionBackend: AnyObject {
     func observe() -> SessionObservation
     func prepare() async throws
     /// Read-only planning. Must not alter windows, topology or capture publication.
-    func inspectBefore(_ mode: WorkspaceMode) async throws
-    func placeBefore(_ mode: WorkspaceMode) async throws
+    func inspectBefore(_ mode: WorkspaceMode, geometry: Geometry.Resolved?) async throws
+    func placeBefore(_ mode: WorkspaceMode, geometry: Geometry.Resolved?) async throws
     func freeze() async throws
-    func configure(_ mode: WorkspaceMode) async throws
+    func configure(_ mode: WorkspaceMode, geometry: Geometry.Resolved?) async throws
     func placeAfter(_ mode: WorkspaceMode) async throws
     func publish(_ mode: WorkspaceMode) async throws
     func release() async throws
@@ -271,13 +273,16 @@ public final class SessionController {
         }
     }
 
-    public func switchMode(_ desired: WorkspaceMode, receivedAt: Double? = nil) async throws {
+    public func switchMode(_ desired: WorkspaceMode, geometry: Geometry.Resolved? = nil,
+                           receivedAt: Double? = nil) async throws {
         guard !busy else { throw SplitError("A native session operation is already in progress.") }
+        guard geometry?.valid != false else { throw SplitError("The requested workspace dimensions are invalid.") }
         healthCheck()
         guard ready, let previousMode = mode else { throw SplitError(fault ?? "A verified native session is required.") }
         let start = receivedAt ?? now()
         timing = nil
-        if desired == mode {
+        if desired == mode && (geometry == nil || backend.observe().geometry == geometry) {
+            fault = nil; stage = "ready"
             timing = ["requested_mode": desired.rawValue, "no_op": true,
                       "helper_total_ms": (now() - start) * 1000,
                       "physical_output_verified": false]
@@ -300,11 +305,11 @@ public final class SessionController {
         do {
             try check(token)
             mark("inspecting-windows")
-            try await backend.inspectBefore(desired)
+            try await backend.inspectBefore(desired, geometry: geometry)
             try check(token)
             progress = .windowChanges // Set before the first possible AX setter.
             mark("placing-before-topology")
-            try await backend.placeBefore(desired)
+            try await backend.placeBefore(desired, geometry: geometry)
             try check(token)
             progress = .displayChanges
             mark("freezing-carrier")
@@ -314,9 +319,10 @@ public final class SessionController {
             // rotate publication after they are frozen and retirement is known.
             backend.beginPublication()
             mark("configuring-retained-displays")
-            try await backend.configure(desired)
+            try await backend.configure(desired, geometry: geometry)
             try check(token)
-            guard backend.observe().topology == desired else {
+            guard backend.observe().topology == desired,
+                  geometry == nil || backend.observe().geometry == geometry else {
                 throw SplitError("The requested usable-desktop topology was not observed.")
             }
             mark("restoring-window-placement")
@@ -325,7 +331,8 @@ public final class SessionController {
             mark("waiting-for-fresh-composite")
             try await backend.publish(desired)
             try check(token)
-            guard backend.observe().ready(for: desired) else {
+            guard backend.observe().ready(for: desired),
+                  geometry == nil || backend.observe().geometry == geometry else {
                 throw SplitError("Fresh correctly sized frames and native attachment were not confirmed.")
             }
             mode = desired

@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 #if canImport(XCTest)
 import XCTest
 #endif
@@ -11,13 +12,15 @@ private final class FakeClient: SessionClient {
     var running = false
     var pending: SessionCommand?
     var requests: [(SessionCommand, UInt32?)] = []
+    var requestedSplits: [SplitConfiguration?] = []
     var starts = 0
     var inputClosed = false
     var automaticallyRespond = false
     func start() { starts += 1; running = true; eventHandler?(.started) }
-    func send(_ command: SessionCommand, displayID: UInt32?) -> Bool {
+    func send(_ command: SessionCommand, displayID: UInt32?, split: SplitConfiguration?) -> Bool {
         guard running, pending == nil else { return false }
         requests.append((command, displayID)); pending = command
+        requestedSplits.append(split)
         if automaticallyRespond {
             DispatchQueue.main.async { [self] in
                 try! respond()
@@ -34,7 +37,7 @@ private final class FakeClient: SessionClient {
             "attachment": "unavailable", "attachment_available": true, "frames_ready": false,
             "resources_retained": false, "renderer_restart_required": false,
             "accessibility": true, "screen_recording": true,
-            "monitors": [["id": 7, "serial": 99]], "message": "Native session ready."]
+            "monitors": [["id": 7, "serial": 99, "width": 3440, "height": 1440]], "message": "Native session ready."]
         value.merge(updates) { _, next in next }
         let reply = try SessionReply.decode(JSONSerialization.data(withJSONObject: value))
         pending = nil; eventHandler?(.reply(command, reply))
@@ -48,8 +51,12 @@ private final class FakeClient: SessionClient {
 private final class MemorySettings: SettingsPersistence {
     var settings = AppSettings()
     var saves = 0
+    var failSave = false
     func load() throws -> AppSettings { settings }
-    func save(_ settings: AppSettings) throws { self.settings = settings; saves += 1 }
+    func save(_ settings: AppSettings) throws {
+        if failSave { throw ClientFailure("storage unavailable") }
+        self.settings = settings; saves += 1
+    }
 }
 
 @MainActor
@@ -67,7 +74,8 @@ private final class RecordingDiagnostics: StatusDiagnostics {
 final class SessionStoreTests: XCTestCase {
     @MainActor private func ready(_ mode: String = "full", overrides: [String: Any] = [:]) -> [String: Any] {
         var values: [String: Any] = ["phase": "ready", "ready": true, "mode": mode, "attachment": "attached",
-                                   "frames_ready": true, "resources_retained": true]
+                                    "frames_ready": true, "resources_retained": true,
+                                    "split": ["numerator": 32, "denominator": 43]]
         values.merge(overrides) { _, new in new }; return values
     }
     @MainActor private func setup() throws -> (SessionStore, FakeClient, MemorySettings, FakeClock) {
@@ -98,6 +106,90 @@ final class SessionStoreTests: XCTestCase {
         store.setPresentationEnabled(true)
         XCTAssertEqual(client.commands.last, .split)
         XCTAssertEqual(client.commands.filter { $0 == .prepare }.count, 1)
+    }
+
+    @MainActor func testDividerDraftNotifiesWithoutSavingOrSendingUntilCommit() throws {
+        let (store, client, settings, _) = try setup()
+        final class Change: @unchecked Sendable { var changed = false }
+        let change = Change()
+        withObservationTracking { _ = store.splitFraction } onChange: { change.changed = true }
+        for fraction in [0.5, 0.6, 0.7] { store.setSplitFraction(fraction) }
+        XCTAssertTrue(change.changed)
+        XCTAssertTrue(store.editingSplit)
+        XCTAssertEqual(settings.saves, 0)
+        XCTAssertEqual(client.commands, [.status])
+        store.commitSplit()
+        XCTAssertEqual(settings.saves, 1)
+        XCTAssertEqual(store.splitDimensions.0, 2408)
+        XCTAssertEqual(store.splitDimensions.1, 1032)
+        XCTAssertFalse(store.editingSplit)
+    }
+
+    @MainActor func testActivePresetSendsOneResizeAndWaitsForGeometryConfirmation() throws {
+        let (store, client, settings, _) = try setup()
+        store.setPresentationEnabled(true); try client.respond(ready()); try client.respond(ready("split"))
+        let saved = settings.saves
+        store.selectSplit(.fiftyFifty)
+        XCTAssertEqual(client.requestedSplits.last!, .fiftyFifty)
+        XCTAssertTrue(store.state.busy)
+        XCTAssertEqual(settings.saves, saved)
+        store.selectSplit(.ninetyTen)
+        XCTAssertEqual(client.requestedSplits.last!, .fiftyFifty)
+        try client.respond(ready("split", overrides: ["split": ["numerator": 1720, "denominator": 3440]]))
+        XCTAssertEqual(store.currentSplit, .fiftyFifty)
+        XCTAssertFalse(store.splitIsPending)
+        XCTAssertEqual(settings.saves, saved + 1)
+    }
+
+    @MainActor func testRejectedSplitKeepsConfirmedLayoutAndReportsFailure() throws {
+        let (store, client, settings, _) = try setup()
+        store.setPresentationEnabled(true); try client.respond(ready()); try client.respond(ready("split"))
+        let saved = settings.saves
+        store.selectSplit(.ninetyTen)
+        try client.respond(ready("split", overrides: ["ok": false, "error": "344 × 1440 is unsupported"]))
+        XCTAssertEqual(store.currentSplit, .default)
+        XCTAssertEqual(settings.saves, saved)
+        XCTAssertTrue(store.state.error)
+        XCTAssertTrue(store.state.message.contains("unsupported"))
+    }
+
+    @MainActor func testWrongConfirmedSplitIsNotSavedAsSuccess() throws {
+        let (store, client, settings, _) = try setup()
+        store.setPresentationEnabled(true); try client.respond(ready()); try client.respond(ready("split"))
+        let saved = settings.saves
+        store.selectSplit(.fiftyFifty)
+        try client.respond(ready("split"))
+        XCTAssertTrue(store.state.error)
+        XCTAssertTrue(store.state.message.contains("partition sizes"))
+        XCTAssertEqual(settings.saves, saved)
+    }
+
+    @MainActor func testFullModeSavesNextSplitWithoutChangingDisplays() throws {
+        let (store, client, _, _) = try setup()
+        store.setPresentationEnabled(true); try client.respond(ready()); try client.respond(ready("split"))
+        store.setPresentationEnabled(false); try client.respond(ready())
+        let count = client.requests.count
+        store.selectSplit(.fiftyFifty)
+        XCTAssertEqual(client.requests.count, count)
+        store.setPresentationEnabled(true)
+        XCTAssertEqual(client.requestedSplits.last!, .fiftyFifty)
+    }
+
+    @MainActor func testSplitPreferencesArePerMonitorAndSaveErrorsVisible() throws {
+        let (store, client, settings, _) = try setup()
+        store.selectSplit(.fiftyFifty)
+        store.poll()
+        let monitors = [["id": 7, "serial": 99, "width": 3440, "height": 1440],
+                        ["id": 8, "serial": 100, "width": 2560, "height": 1440]]
+        try client.respond(["monitors": monitors])
+        store.selectMonitor(serial: 100); try client.respond(["monitors": monitors])
+        XCTAssertEqual(store.currentSplit, .default)
+        store.selectSplit(.ninetyTen)
+        store.selectMonitor(serial: 99); try client.respond(["monitors": monitors])
+        XCTAssertEqual(store.currentSplit, .fiftyFifty)
+        settings.failSave = true
+        store.selectSplit(.default)
+        XCTAssertTrue(store.state.message.contains("storage unavailable"))
     }
 
     @MainActor func testUnverifiedPrepareDoesNotContinueToSplit() throws {

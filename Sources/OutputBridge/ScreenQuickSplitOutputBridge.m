@@ -149,8 +149,7 @@ static BOOL sourceExclusive(CGWindowID expected) {
 NSDictionary *ScreenQuickSplitOutputObserve(CGDirectDisplayID display, uint32_t serial, CGWindowID window) {
     if (!verified) return @{@"known": @NO};
     @try {
-        BOOL identity = display != 0 && serial != 0 && CGDisplayVendorNumber(display) == 0x10ac &&
-            CGDisplayModelNumber(display) == 0xa243 && CGDisplaySerialNumber(display) == serial;
+        BOOL identity = display != 0 && serial != 0 && CGDisplaySerialNumber(display) == serial;
         id mgr = manager();
         id independent = NSNull.null, tv = NSNull.null;
         if ([mgr respondsToSelector:@selector(independentOutputDisplays)]) {

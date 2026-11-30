@@ -5,27 +5,76 @@ import SessionCore
 /// unmirrors before selecting its smaller modes. No pointer or physical-role APIs.
 @MainActor
 enum SessionTopology {
+    static func modeInventoryReady(_ desktops: [VirtualDesktop], resolved: Geometry.Resolved) -> Bool {
+        guard desktops.count == 2 else { return false }
+        return desktops.enumerated().allSatisfy { index, desktop in
+            let modes = CGDisplayCopyAllDisplayModes(desktop.id, nil) as? [CGDisplayMode] ?? []
+            return Set([resolved.widths[index], resolved.totalWidth]).allSatisfy { width in
+                modes.contains { $0.width == width && $0.height == resolved.totalHeight }
+            }
+        }
+    }
     static func screens() -> Set<CGDirectDisplayID> {
         Set(NSScreen.screens.compactMap {
             ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
         })
     }
 
-    private static func modes(_ desktop: VirtualDesktop, width: Int) -> [CGDisplayMode] {
+    static func modes(_ desktop: VirtualDesktop, width: Int, height: Int) -> [CGDisplayMode] {
         (CGDisplayCopyAllDisplayModes(desktop.id, nil) as? [CGDisplayMode] ?? []).filter {
-            $0.width == width && $0.pixelWidth == width && $0.height == 1440 && $0.pixelHeight == 1440
+            $0.width == width && $0.pixelWidth == width && $0.height == height && $0.pixelHeight == height &&
+                $0.isUsableForDesktopGUI()
         }
     }
 
-    static func availableRates(_ desktops: [VirtualDesktop]) -> [[Double]] {
+    static func availableRates(_ desktops: [VirtualDesktop], resolved: Geometry.Resolved) -> [[Double]] {
         guard desktops.count == 2 else { return [] }
-        return desktops.flatMap { desktop in
-            [desktop.width, 3440].map { width in modes(desktop, width: width).map(\.refreshRate) }
+        let h = resolved.totalHeight
+        return desktops.enumerated().flatMap { index, desktop in
+            Set([resolved.widths[index], resolved.totalWidth]).map { width in
+                modes(desktop, width: width, height: h).map(\.refreshRate)
+            }
         }
     }
 
-    static func mode(_ desktop: VirtualDesktop, width: Int, refreshRate: SessionRefreshRate) throws -> CGDisplayMode {
-        guard let found = modes(desktop, width: width).first(where: { refreshRate.matches($0.refreshRate) }) else {
+    static func validateModes(_ desktops: [VirtualDesktop], resolved: Geometry.Resolved) throws {
+        for (index, desktop) in desktops.enumerated() {
+            for width in Set([resolved.widths[index], resolved.totalWidth]) {
+                guard !modes(desktop, width: width, height: resolved.totalHeight).isEmpty else {
+                    let available = (CGDisplayCopyAllDisplayModes(desktop.id, nil) as? [CGDisplayMode] ?? []).map {
+                        ["width": $0.width, "height": $0.height, "pixel_width": $0.pixelWidth,
+                         "pixel_height": $0.pixelHeight, "hz": $0.refreshRate,
+                         "usable": $0.isUsableForDesktopGUI(), "flags": $0.ioFlags] as [String: Any]
+                    }
+                    Diagnostics.record("unsupported-workspace-mode", ["display_id": desktop.id,
+                        "requested_width": width, "requested_height": resolved.totalHeight, "modes": available])
+                    throw SplitError("macOS does not provide a usable \(width) × \(resolved.totalHeight) desktop for " +
+                        "\(index == 0 ? "Presentation" : "Private"). Move the divider to give that workspace more room.")
+                }
+            }
+        }
+    }
+
+    /// Enumeration is read-only here. Known-unusable preset modes can be rejected
+    /// during inspection, before fitting windows or retiring a healthy feed.
+    static func rejectKnownUnsupportedModes(_ desktops: [VirtualDesktop], resolved: Geometry.Resolved) throws {
+        for (index, desktop) in desktops.enumerated() {
+            let width = resolved.widths[index]
+            let matching = (CGDisplayCopyAllDisplayModes(desktop.id, nil) as? [CGDisplayMode] ?? []).filter {
+                $0.width == width && $0.height == resolved.totalHeight &&
+                    $0.pixelWidth == width && $0.pixelHeight == resolved.totalHeight
+            }
+            if !matching.isEmpty && !matching.contains(where: { $0.isUsableForDesktopGUI() }) {
+                throw SplitError("macOS does not provide a usable \(width) × \(resolved.totalHeight) desktop for " +
+                    "\(index == 0 ? "Presentation" : "Private"). Move the divider to give that workspace more room.")
+            }
+        }
+    }
+
+    static func mode(_ desktop: VirtualDesktop, width: Int, height: Int,
+                     refreshRate: SessionRefreshRate) throws -> CGDisplayMode {
+        guard let found = modes(desktop, width: width, height: height)
+            .first(where: { refreshRate.matches($0.refreshRate) }) else {
             throw SplitError("A required \(refreshRate.rawValue) Hz native virtual-display mode is unavailable.")
         }
         return found
@@ -37,7 +86,6 @@ enum SessionTopology {
         guard let ref else { throw SplitError("Missing display transaction.") }
         do { try configure(ref) }
         catch { CGCancelDisplayConfiguration(ref); throw error }
-        // Complete consumes the transaction even when it returns an error.
         try check(CGCompleteDisplayConfiguration(ref, .forSession))
     }
 
@@ -46,7 +94,8 @@ enum SessionTopology {
     }
 
     static func configure(_ desktops: [VirtualDesktop], laptop: CGDirectDisplayID,
-                          mode desired: WorkspaceMode, refreshRate: SessionRefreshRate, laptopOrigin: CGPoint? = nil,
+                          mode desired: WorkspaceMode, resolved: Geometry.Resolved,
+                          refreshRate: SessionRefreshRate, laptopOrigin: CGPoint? = nil,
                           placement: SessionDesktopLayout? = nil,
                           settleCarrier: () throws -> Void = {},
                           checkAttachment: () throws -> Void) throws {
@@ -56,9 +105,9 @@ enum SessionTopology {
         }
         let primary = desktops[0].id, side = desktops[1].id
         let split = desired == .split
-        // Resolve both modes before the first mutation.
-        let mainMode = try mode(desktops[0], width: split ? 2560 : 3440, refreshRate: refreshRate)
-        let privateMode = try mode(desktops[1], width: split ? 880 : 3440, refreshRate: refreshRate)
+        let tw = resolved.totalWidth, th = resolved.totalHeight
+        let pw = resolved.presentationWidth, prw = resolved.privateWidth
+        try validateModes(desktops, resolved: resolved)
         let selected = placement?.normalized()
         try SessionTopologySequence.run(unmirror: CGDisplayMirrorsDisplay(side) != 0,
             mirror: !split, checkOwnership: checkAttachment, commit: { step in
@@ -68,6 +117,10 @@ enum SessionTopology {
             case .mirror:
                 try transaction { try check(CGConfigureDisplayMirrorOfDisplay($0, side, primary)) }
             case .modesAndOrigins:
+                // Unmirroring can rebuild the mode inventory. Resolve current mode
+                // objects after that transaction, not while Private is a follower.
+                let mainMode = try mode(desktops[0], width: split ? pw : tw, height: th, refreshRate: refreshRate)
+                let privateMode = try mode(desktops[1], width: split ? prw : tw, height: th, refreshRate: refreshRate)
                 try transaction { config in
                     try check(CGConfigureDisplayWithDisplayMode(config, primary, mainMode, nil))
                     try check(CGConfigureDisplayWithDisplayMode(config, side, privateMode, nil))
@@ -82,7 +135,7 @@ enum SessionTopology {
                         try check(CGConfigureDisplayOrigin(config, laptop, Int32(origin.x), Int32(origin.y)))
                     }
                     if split {
-                        let origin = selected?.privateDesktop.origin ?? CGPoint(x: 2560, y: 0)
+                        let origin = selected?.privateDesktop.origin ?? CGPoint(x: CGFloat(pw), y: 0)
                         try check(CGConfigureDisplayOrigin(config, side, Int32(origin.x), Int32(origin.y)))
                     }
                 }
@@ -91,39 +144,47 @@ enum SessionTopology {
     }
 
     static func observed(_ desktops: [VirtualDesktop], laptop: CGDirectDisplayID,
+                         resolved: Geometry.Resolved,
                          refreshRate: SessionRefreshRate) -> WorkspaceMode? {
         guard desktops.count == 2 else { return nil }
         let primary = desktops[0].id, side = desktops[1].id
-        guard Set(onlineDisplays()) == Set([laptop, primary, side]),
+        let tw = resolved.totalWidth, th = resolved.totalHeight
+        let pw = resolved.presentationWidth, prw = resolved.privateWidth
+        let online = Set(onlineDisplays())
+        guard online.contains(laptop), online.contains(primary), online.contains(side),
               [laptop, primary, side].contains(CGMainDisplayID()), CGDisplayMirrorsDisplay(primary) == 0,
               CGDisplayIsInMirrorSet(laptop) == 0,
               let actual = CGDisplayCopyDisplayMode(primary),
-              actual.pixelWidth == actual.width, actual.height == 1440,
-               actual.pixelHeight == 1440, refreshRate.matches(actual.refreshRate),
+              actual.pixelWidth == actual.width, actual.height == th,
+               actual.pixelHeight == th, refreshRate.matches(actual.refreshRate),
                let privateMode = CGDisplayCopyDisplayMode(side),
                refreshRate.matches(privateMode.refreshRate) else { return nil }
         let usableScreens = screens()
-        if usableScreens == Set([laptop, primary]), actual.width == 3440,
-            CGDisplayBounds(primary).size == CGSize(width: 3440, height: 1440),
+        if usableScreens.contains(laptop), usableScreens.contains(primary),
+           !usableScreens.contains(side), actual.width == tw,
+            CGDisplayBounds(primary).size == CGSize(width: tw, height: th),
             CGDisplayMirrorsDisplay(side) == primary,
-            privateMode.width == 3440, privateMode.pixelWidth == 3440,
-            privateMode.height == 1440, privateMode.pixelHeight == 1440 { return .full }
-        if usableScreens == Set([laptop, primary, side]), actual.width == 2560,
+            privateMode.width == tw, privateMode.pixelWidth == tw,
+            privateMode.height == th, privateMode.pixelHeight == th { return .full }
+        if usableScreens.contains(laptop), usableScreens.contains(primary), usableScreens.contains(side),
+            actual.width == pw,
            CGDisplayIsInMirrorSet(primary) == 0, CGDisplayIsInMirrorSet(side) == 0,
-            CGDisplayBounds(primary).size == CGSize(width: 2560, height: 1440),
-            CGDisplayBounds(side).size == CGSize(width: 880, height: 1440),
-             privateMode.width == 880, privateMode.height == 1440,
-             privateMode.pixelWidth == 880, privateMode.pixelHeight == 1440 { return .split }
+            CGDisplayBounds(primary).size == CGSize(width: pw, height: th),
+            CGDisplayBounds(side).size == CGSize(width: prw, height: th),
+             privateMode.width == prw, privateMode.height == th,
+             privateMode.pixelWidth == prw, privateMode.pixelHeight == th { return .split }
         return nil
     }
 
     static func layout(_ desktops: [VirtualDesktop], laptop: CGDirectDisplayID,
+                       resolved: Geometry.Resolved,
                        refreshRate: SessionRefreshRate) -> SessionDesktopLayout? {
-        guard let mode = observed(desktops, laptop: laptop, refreshRate: refreshRate) else { return nil }
+        guard let mode = observed(desktops, laptop: laptop, resolved: resolved, refreshRate: refreshRate) else { return nil }
         let primary: SessionDesktopRole = CGMainDisplayID() == laptop ? .laptop :
             (CGMainDisplayID() == desktops[1].id ? .privateDesktop : .presentation)
         return SessionDesktopLayout(mode: mode, presentation: desktops[0].bounds,
-            privateDesktop: desktops[1].bounds, laptop: CGDisplayBounds(laptop), primary: primary)
+            privateDesktop: desktops[1].bounds, laptop: CGDisplayBounds(laptop),
+            primary: primary, resolved: resolved)
     }
 
     static func usable(_ id: CGDirectDisplayID) -> CGRect {

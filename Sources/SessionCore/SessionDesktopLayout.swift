@@ -12,11 +12,14 @@ public struct SessionDesktopLayout: Equatable {
     public var privateDesktop: CGRect
     public var laptop: CGRect
     public var primary: SessionDesktopRole
+    /// Resolved geometry used for this layout. Needed for mode conversions and
+    /// composition rectangles when the session's split is not globally known.
+    public var resolved: Geometry.Resolved?
 
     public init(mode: WorkspaceMode, presentation: CGRect, privateDesktop: CGRect,
-                laptop: CGRect, primary: SessionDesktopRole) {
+                laptop: CGRect, primary: SessionDesktopRole, resolved: Geometry.Resolved? = nil) {
         self.mode = mode; self.presentation = presentation; self.privateDesktop = privateDesktop
-        self.laptop = laptop; self.primary = primary
+        self.laptop = laptop; self.primary = primary; self.resolved = resolved
     }
 
     public func rect(_ role: SessionDesktopRole) -> CGRect {
@@ -37,9 +40,11 @@ public struct SessionDesktopLayout: Equatable {
 
     public var privateFirst: Bool { mode == .split && privateDesktop.midX < presentation.midX }
 
-    public static func compositionRects(in bounds: CGRect, split: Bool, privateFirst: Bool) -> [CGRect] {
+    public static func compositionRects(in bounds: CGRect, split: Bool, privateFirst: Bool,
+                                         resolved: Geometry.Resolved? = nil) -> [CGRect] {
         guard split else { return [bounds] }
-        let primaryWidth = bounds.width * 2560 / 3440
+        let fraction = resolved?.presentationFraction ?? (bounds.width * 2560 / 3440 / bounds.width)
+        let primaryWidth = bounds.width * fraction
         let sideWidth = bounds.width - primaryWidth
         return [
             CGRect(x: bounds.minX + (privateFirst ? sideWidth : 0), y: bounds.minY,
@@ -59,18 +64,35 @@ public struct SessionDesktopLayout: Equatable {
         return next
     }
 
-    public func converted(to desired: WorkspaceMode) -> SessionDesktopLayout {
-        guard mode != desired else { return self }
+    public func converted(to desired: WorkspaceMode, resolved: Geometry.Resolved? = nil) -> SessionDesktopLayout {
+        let geo = resolved ?? self.resolved
+        guard mode != desired || geo != self.resolved else { return self }
+        let tw = geo.map { CGFloat($0.totalWidth) } ?? CGFloat(3440)
+        let th = geo.map { CGFloat($0.totalHeight) } ?? CGFloat(1440)
+        let pw = geo.map { CGFloat($0.presentationWidth) } ?? CGFloat(2560)
+        let prw = tw - pw
         var next = self
+        next.resolved = geo
         if desired == .full {
             let left = privateFirst && privateDesktop.minY == presentation.minY
                 ? privateDesktop.origin : presentation.origin
-            next.presentation = CGRect(origin: left, size: CGSize(width: 3440, height: 1440))
+            next.presentation = CGRect(origin: left, size: CGSize(width: tw, height: th))
             next.privateDesktop = next.presentation
         } else {
-            next.presentation.size = CGSize(width: 2560, height: 1440)
-            next.privateDesktop = CGRect(x: next.presentation.maxX, y: next.presentation.minY,
-                                         width: 880, height: 1440)
+            let wasPrivateFirst = privateFirst
+            let oldWidth = presentation.width
+            next.presentation.size = CGSize(width: pw, height: th)
+            if mode == .split {
+                next.privateDesktop.size = CGSize(width: prw, height: th)
+                if wasPrivateFirst {
+                    next.presentation.origin.x = privateDesktop.minX + prw
+                } else {
+                    next.privateDesktop.origin.x += pw - oldWidth
+                }
+            } else {
+                next.privateDesktop = CGRect(x: next.presentation.maxX, y: next.presentation.minY,
+                                             width: prw, height: th)
+            }
         }
         next.mode = desired
         return next.normalized()
@@ -102,9 +124,9 @@ public struct SessionLayoutMemory {
         if layout.mode == .full { full = layout } else { split = layout }
     }
 
-    public func target(_ mode: WorkspaceMode) -> SessionDesktopLayout? {
+    public func target(_ mode: WorkspaceMode, resolved: Geometry.Resolved? = nil) -> SessionDesktopLayout? {
         guard let current else { return nil }
-        return (mode == .full ? full : split) ?? current.converted(to: mode)
+        return ((mode == .full ? full : split) ?? current).converted(to: mode, resolved: resolved)
     }
 
     /// Carry laptop moves across modes without replacing the user's independent

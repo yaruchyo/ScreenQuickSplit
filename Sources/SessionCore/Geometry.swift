@@ -1,8 +1,35 @@
 import Foundation
 
 public enum Geometry {
-    public static let widths = [2560, 880]
-    public static let height = 1440
+    /// Resolved dimensions for one session, derived from the target display and
+    /// the requested split configuration. One instance drives topology, capture,
+    /// composition and window placement for the entire session.
+    public struct Resolved: Equatable {
+        public let totalWidth: Int
+        public let totalHeight: Int
+        public let presentationWidth: Int
+        public let privateWidth: Int
+
+        public init(totalWidth: Int, totalHeight: Int, presentationWidth: Int) {
+            self.totalWidth = totalWidth
+            self.totalHeight = totalHeight
+            self.presentationWidth = presentationWidth
+            self.privateWidth = totalWidth - presentationWidth
+        }
+
+        public var widths: [Int] { [presentationWidth, privateWidth] }
+
+        public var fullSize: CGSize { CGSize(width: totalWidth, height: totalHeight) }
+        public var presentationSize: CGSize { CGSize(width: presentationWidth, height: totalHeight) }
+        public var privateSize: CGSize { CGSize(width: privateWidth, height: totalHeight) }
+
+        public var presentationFraction: CGFloat { CGFloat(presentationWidth) / CGFloat(totalWidth) }
+
+        public var valid: Bool {
+            totalWidth >= 128 && totalWidth <= 16_384 && totalHeight >= 100 && totalHeight <= 16_384 &&
+                presentationWidth >= 64 && privateWidth >= 64
+        }
+    }
 
     public static func map(_ point: CGPoint, from source: CGRect, to target: CGRect) -> CGPoint {
         CGPoint(x: target.minX + (point.x - source.minX) * target.width / source.width,
@@ -26,8 +53,6 @@ public enum Geometry {
         abs(a.width - b.width) <= tolerance && abs(a.height - b.height) <= tolerance
     }
 
-    /// Applications may enforce their own size. A placement is usable when the
-    /// whole window is on the requested desktop, even if the exact size differs.
     public static func contained(_ frame: CGRect, in desktop: CGRect, tolerance: CGFloat = 3) -> Bool {
         !frame.isNull && !frame.isInfinite && frame.width > 0 && frame.height > 0 &&
         desktop.insetBy(dx: -tolerance, dy: -tolerance).contains(frame)

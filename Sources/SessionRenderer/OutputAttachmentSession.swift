@@ -46,7 +46,7 @@ final class OutputAttachmentSession {
         try requireGeneration(leaseGeneration)
         let current = effects.observe(identity)
         guard current.identityMatches else {
-            throw SplitError("Original Dell identity unavailable; cleanup is retained.")
+            throw SplitError("Original display identity unavailable; cleanup is retained.")
         }
         return current
     }

@@ -65,9 +65,11 @@ final class ProcessNameOutputAttachment: NativeOutputAttachment {
         let identity = OutputBindingIdentity(display: display, serial: CGDisplaySerialNumber(display),
                                              window: UInt32(window.windowNumber), pid: getpid())
         carrier = window
-        guard CGDisplayBounds(display).size == CGSize(width: 3440, height: 1440),
-              window.convertToBacking(window.contentView?.bounds ?? .zero).size == CGSize(width: 3440, height: 1440) else {
-            throw SplitError("Output attachment requires one exclusive carrier and the full-width extended TV-role Dell.")
+        let displaySize = CGDisplayBounds(display).size
+        let carrierBacking = window.convertToBacking(window.contentView?.bounds ?? .zero).size
+        guard displaySize.width >= 100, displaySize.height >= 100,
+              carrierBacking == displaySize else {
+            throw SplitError("Output attachment requires one exclusive carrier matching the target display size.")
         }
         try await session.attach(identity) {
             let raw = ScreenQuickSplitOutputObserve(display, identity.serial, identity.window) as? [String: Any] ?? [:]

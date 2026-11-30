@@ -15,7 +15,7 @@ protocol SessionClient: AnyObject {
     var running: Bool { get }
     var pending: SessionCommand? { get }
     func start()
-    @discardableResult func send(_ command: SessionCommand, displayID: UInt32?) -> Bool
+    @discardableResult func send(_ command: SessionCommand, displayID: UInt32?, split: SplitConfiguration?) -> Bool
     func closeInput()
 }
 
@@ -49,10 +49,10 @@ final class FIFOClient: SessionClient {
     }
 
     @discardableResult
-    func send(_ command: SessionCommand, displayID: UInt32? = nil) -> Bool {
+    func send(_ command: SessionCommand, displayID: UInt32? = nil, split: SplitConfiguration? = nil) -> Bool {
         guard running, pending == nil else { return false }
         pending = command
-        engine.send(command, displayID: displayID)
+        engine.send(command, displayID: displayID, split: split)
         return true
     }
 
@@ -90,8 +90,8 @@ final class FIFOEngine: @unchecked Sendable {
     }
 
     func start() { queue.async { [self] in launch() } }
-    func send(_ command: SessionCommand, displayID: UInt32?) {
-        queue.async { [self] in write(command, displayID: displayID) }
+    func send(_ command: SessionCommand, displayID: UInt32?, split: SplitConfiguration? = nil) {
+        queue.async { [self] in write(command, displayID: displayID, split: split) }
     }
     func closeInput() { queue.async { [self] in closeWriter() } }
 
@@ -154,10 +154,10 @@ final class FIFOEngine: @unchecked Sendable {
         }
     }
 
-    private func write(_ command: SessionCommand, displayID: UInt32?) {
+    private func write(_ command: SessionCommand, displayID: UInt32?, split: SplitConfiguration? = nil) {
         do {
             guard inputFD >= 0, process != nil else { throw ClientFailure("The renderer is not connected.") }
-            let request = try correlation.begin(command, displayID: displayID)
+            let request = try correlation.begin(command, displayID: displayID, split: split)
             let payload = try request.frame()
             let atomicLimit = fpathconf(inputFD, _PC_PIPE_BUF)
             guard atomicLimit > 0, payload.count <= atomicLimit else {

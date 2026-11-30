@@ -25,10 +25,10 @@ final class InstallationCheck {
             guard let self else { return }
             switch event {
             case .started:
-                if !self.client.send(.status, displayID: nil) { self.fail("Cannot request renderer status.") }
+                if !self.client.send(.status, displayID: nil, split: nil) { self.fail("Cannot request renderer status.") }
             case .reply(.status, let reply):
                 self.status = reply
-                if !self.failing && !self.client.send(.quit, displayID: nil) { self.fail("Cannot request renderer shutdown.") }
+                if !self.failing && !self.client.send(.quit, displayID: nil, split: nil) { self.fail("Cannot request renderer shutdown.") }
             case .reply(.quit, let reply):
                 self.quitConfirmed = reply.clean && reply.failure == nil
                 if !self.quitConfirmed { self.fail(reply.failure ?? "Renderer shutdown was not confirmed.") }

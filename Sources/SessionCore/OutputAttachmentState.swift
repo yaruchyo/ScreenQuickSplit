@@ -37,7 +37,7 @@ public struct OutputBindingObservation {
         identityMatches && independent == false && presentation == false && isDesktop && !isMirrored
     }
     public var relinquished: Bool {
-        // Native mirroring need not expose the Dell as an independent NSScreen.
+        // Native mirroring need not expose the target as an independent NSScreen.
         identityMatches && independent == false && presentation == false
     }
 }

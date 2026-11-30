@@ -23,6 +23,12 @@ func displayJSON(_ id: CGDirectDisplayID) -> [String: Any] {
             "active": CGDisplayIsActive(id) != 0, "mirrored": CGDisplayIsInMirrorSet(id) != 0]
 }
 
+func displayName(_ id: CGDirectDisplayID) -> String? {
+    NSScreen.screens.first {
+        ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == id
+    }?.localizedName
+}
+
 func cocoaRect(_ rect: CGRect) -> CGRect {
     CGRect(x: rect.minX, y: CGDisplayBounds(CGMainDisplayID()).height - rect.maxY,
            width: rect.width, height: rect.height)
@@ -77,7 +83,7 @@ struct PhysicalConfiguration {
             }
         }
         let result = CGCompleteDisplayConfiguration(config, .forSession)
-        completed = true // Completion consumes the transaction even on failure.
+        completed = true
         try check(result)
     }
 
@@ -112,7 +118,7 @@ struct PhysicalConfiguration {
 final class VirtualDesktop {
     private static let eventQueue = DispatchQueue(label: "local.screenquicksplit.virtual-display-events")
     let display: CGVirtualDisplay
-    let width: Int
+    let index: Int
     let name: String
     var id: CGDirectDisplayID { display.displayID }
     var bounds: CGRect { CGDisplayBounds(id) }
@@ -134,47 +140,53 @@ final class VirtualDesktop {
         }
     }
 
-    init(index: Int, supportsFullWidth: Bool = false,
+    init(index: Int, resolved: Geometry.Resolved,
          refreshRate: SessionRefreshRate) throws {
-        width = Geometry.widths[index]
+        self.index = index
         name = index == 0 ? ProductIdentity.presentationName : ProductIdentity.privateName
+        let totalWidth = resolved.totalWidth
+        let totalHeight = resolved.totalHeight
         let descriptor = CGVirtualDisplayDescriptor()
         descriptor.name = name
         descriptor.queue = Self.eventQueue
-        // Explicit SDR chromaticities; avoid underspecified colour metadata during
-        // virtual-display registration. IOSurfaces still use SCK's colour handling.
         descriptor.whitePoint = CGPoint(x: 0.3127, y: 0.3290)
         descriptor.redPrimary = CGPoint(x: 0.64, y: 0.33)
         descriptor.greenPrimary = CGPoint(x: 0.30, y: 0.60)
         descriptor.bluePrimary = CGPoint(x: 0.15, y: 0.06)
-        descriptor.maxPixelsWide = UInt32(supportsFullWidth ? 3440 : width)
-        descriptor.maxPixelsHigh = UInt32(Geometry.height)
-        descriptor.sizeInMillimeters = CGSize(width: Double(width) * 0.2325, height: 334.8)
+        descriptor.maxPixelsWide = UInt32(totalWidth)
+        descriptor.maxPixelsHigh = UInt32(totalHeight)
+        descriptor.sizeInMillimeters = CGSize(width: Double(totalWidth) * 0.2325, height: Double(totalHeight) * 0.2325)
         descriptor.vendorID = virtualVendor
-        // Persistent monitor identity, distinct per role and stable across helper
-        // launches and Full/Split. Random IDs accumulate ICC profiles in ColorSync.
         descriptor.productID = 0x5351 + UInt32(index)
         descriptor.serialNum = UInt32(index + 1)
         guard let created = CGVirtualDisplay(descriptor: descriptor) else {
             throw SplitError("macOS refused to create \(name).")
         }
         display = created
+        try applyModes(resolved: resolved, refreshRate: refreshRate)
+    }
+
+    func applyModes(resolved: Geometry.Resolved, refreshRate: SessionRefreshRate,
+                    retaining previous: Geometry.Resolved? = nil) throws {
+        let totalWidth = resolved.totalWidth
+        let totalHeight = resolved.totalHeight
+        // Stable role-specific order; never accumulate every previous drag position.
+        let presetWidths = [SplitConfiguration.fiftyFifty, .seventyFourTwentySix, .ninetyTen].map {
+            index == 0 ? $0.presentationWidth(totalWidth: totalWidth) : $0.privateWidth(totalWidth: totalWidth)
+        }
+        let allWidths = Array(Set([resolved.widths[index], previous?.widths[index] ?? resolved.widths[index],
+                                  totalWidth] + presetWidths)).sorted(by: >)
         let settings = CGVirtualDisplaySettings()
         settings.hiDPI = 0
-        let widths = supportsFullWidth ? [width, 3440] : [width]
-        // The private declaration imports modes as [Any]; explicitly flatten the
-        // typed list rather than selecting Swift's optional flatMap overload.
         let modes: [CGVirtualDisplayMode] = refreshRate.candidates.flatMap { rate -> [CGVirtualDisplayMode] in
-            widths.map { CGVirtualDisplayMode(width: UInt32($0), height: 1440,
-                                             refreshRate: Double(rate.rawValue)) }
+            allWidths.map { CGVirtualDisplayMode(width: UInt32($0), height: UInt32(totalHeight),
+                                                 refreshRate: Double(rate.rawValue)) }
         }
         settings.modes = modes
         if display.apply(settings) { return }
-        // Retry only mode registration, on the same owned object, before attach
-        // or window placement. Other preparation failures use normal rollback.
         if refreshRate == .hz120 {
-            settings.modes = widths.map {
-                CGVirtualDisplayMode(width: UInt32($0), height: 1440, refreshRate: 60)
+            settings.modes = allWidths.map {
+                CGVirtualDisplayMode(width: UInt32($0), height: UInt32(totalHeight), refreshRate: 60)
             }
             if display.apply(settings) {
                 Diagnostics.record("virtual-refresh-rate-fallback", ["display_id": id,
@@ -185,5 +197,4 @@ final class VirtualDesktop {
         }
         throw SplitError("macOS rejected the virtual display mode.")
     }
-
 }

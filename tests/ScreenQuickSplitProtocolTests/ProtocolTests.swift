@@ -93,8 +93,21 @@ final class ProtocolTests: XCTestCase {
             #"{"id":1,"command":"prepare","display_id":0}"#,
             #"{"id":1,"command":"prepare"}"#,
             #"{"id":1,"command":"unsupported"}"#,
+            #"{"id":1,"command":"split","split":{"numerator":1,"denominator":0}}"#,
+            #"{"id":1,"command":"split","split":{"numerator":-1,"denominator":100}}"#,
+            #"{"id":1,"command":"split","split":{"numerator":100,"denominator":100}}"#,
+            #"{"id":1,"command":"split","split":{"numerator":1,"denominator":999999999}}"#,
         ] {
             XCTAssertThrowsError(try SessionRequest.decode(Data(value.utf8)))
+        }
+        let resize = try SessionRequest.decode(SessionRequest(id: 4, command: .split,
+                                                              split: .seventyFourTwentySix).frame())
+        XCTAssertEqual(resize.split?.presentationWidth(totalWidth: 3440), 2560)
+        XCTAssertEqual(resize.split?.privateWidth(totalWidth: 3440), 880)
+        for width in [1920, 2560, 3440, 3441, 5120] {
+            for ratio in [SplitConfiguration.default, .fiftyFifty, .ninetyTen, .custom(fraction: 0.6345)] {
+                XCTAssertEqual(ratio.presentationWidth(totalWidth: width) + ratio.privateWidth(totalWidth: width), width)
+            }
         }
     }
 }

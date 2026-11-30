@@ -168,10 +168,13 @@ final class SessionDelegate: NSObject, NSApplicationDelegate {
                 guard !controller.busy else { throw SplitError("Session is busy.") }
                 if !backend.observe().resources {
                     backend.target = request.displayID
+                    if let split = request.split { backend.splitConfig = split }
                 }
                 try await controller.prepare()
             case "full", "split":
-                try await controller.switchMode(SessionCore.WorkspaceMode(rawValue: command)!, receivedAt: received)
+                let geometry = command == "split" ? try request.split.map { try backend.geometry(for: $0) } : nil
+                try await controller.switchMode(SessionCore.WorkspaceMode(rawValue: command)!,
+                                                geometry: geometry, receivedAt: received)
             case "release", "quit": try await controller.release()
             default: throw SplitError("Unknown native-session command.")
             }
@@ -184,6 +187,13 @@ final class SessionDelegate: NSObject, NSApplicationDelegate {
         result["accessibility"] = AXIsProcessTrusted()
         result["screen_recording"] = CGPreflightScreenCaptureAccess()
         result["monitors"] = backend.monitorRecords()
+        if let split = backend.confirmedSplit {
+            result["split"] = ["numerator": split.numerator, "denominator": split.denominator]
+        }
+        if let resolved = backend.resolved {
+            result["resolved"] = ["total_width": resolved.totalWidth, "total_height": resolved.totalHeight,
+                                   "presentation_width": resolved.presentationWidth, "private_width": resolved.privateWidth]
+        }
         result["diagnostic"] = backend.diagnostic()
         result["provider"] = "process-name-output"
         result["provider_preflight"] = provider.preflight
@@ -194,6 +204,9 @@ final class SessionDelegate: NSObject, NSApplicationDelegate {
         result["product_acceptance_verified"] = false
         if let error { result["error"] = error }
         if command != "status" {
+            if error != nil { Diagnostics.record("configuration-failed", ["command": command,
+                "requested_split": request.split.map { ["numerator": $0.numerator, "denominator": $0.denominator] } as Any? ?? NSNull(),
+                "error": error as Any? ?? NSNull(), "observation": backend.diagnostic()]) }
             Diagnostics.record("native-session-command", ["command": command, "ok": error == nil,
                 "stage": controller.stage, "phase": controller.phase.rawValue,
                 "window_warning": backend.windowWarning as Any? ?? NSNull(),

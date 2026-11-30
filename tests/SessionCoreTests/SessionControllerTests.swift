@@ -17,6 +17,7 @@ final class FakeSessionBackend: SessionBackend {
     var publishing: CheckedContinuation<Void, Never>?
     var visible = false
     var stalePublish = false
+    var staleGeometry = false
     var clock = 10.0
     var inputFinished = 0
     var arrangementSettling = false
@@ -54,16 +55,17 @@ final class FakeSessionBackend: SessionBackend {
             throw SplitError("source_exclusive=false during attach preflight")
         }
     }
-    func placeBefore(_ mode: WorkspaceMode) async throws { try step("place-before") }
-    func inspectBefore(_ mode: WorkspaceMode) async throws {
+    func placeBefore(_ mode: WorkspaceMode, geometry: Geometry.Resolved?) async throws { try step("place-before") }
+    func inspectBefore(_ mode: WorkspaceMode, geometry: Geometry.Resolved?) async throws {
         if pauseInspection { await withCheckedContinuation { inspecting = $0 } }
         try step("inspect")
     }
     func freeze() async throws { try step("freeze"); observation.framesReady = false }
-    func configure(_ mode: WorkspaceMode) async throws {
+    func configure(_ mode: WorkspaceMode, geometry: Geometry.Resolved?) async throws {
         try step("configure")
         if pauseConfigure { await withCheckedContinuation { configured = $0 } }
         observation.topology = mode
+        if let geometry, !staleGeometry { observation.geometry = geometry }
     }
     func placeAfter(_ mode: WorkspaceMode) async throws { try step("place-after") }
     func publish(_ mode: WorkspaceMode) async throws {
@@ -120,6 +122,46 @@ final class SessionControllerTests: XCTestCase {
         try await controller.switchMode(.full)
         XCTAssertEqual(backend.calls, calls)
         XCTAssertEqual(controller.timing?["no_op"] as? Bool, true)
+    }
+
+    func testSameModeResizeRunsTransitionAndIdenticalGeometryIsNoOp() async throws {
+        let backend = FakeSessionBackend(), geo = Geometry.Resolved(totalWidth: 3440, totalHeight: 1440, presentationWidth: 1720)
+        let controller = SessionController(backend: backend)
+        try await controller.prepare(); try await controller.switchMode(.split)
+        backend.calls = []
+        try await controller.switchMode(.split, geometry: geo)
+        XCTAssertTrue(backend.calls.contains("configure"))
+        XCTAssertEqual(backend.observation.geometry, geo)
+        XCTAssertTrue(controller.ready)
+        let count = backend.calls.count
+        try await controller.switchMode(.split, geometry: geo)
+        XCTAssertEqual(backend.calls.count, count)
+    }
+
+    func testSameModeCannotSucceedWithOldGeometry() async throws {
+        let backend = FakeSessionBackend(), controller: SessionController
+        controller = SessionController(backend: backend)
+        try await controller.prepare(); try await controller.switchMode(.split)
+        backend.staleGeometry = true
+        await rejects { try await controller.switchMode(.split,
+            geometry: Geometry.Resolved(totalWidth: 3440, totalHeight: 1440, presentationWidth: 1720)) }
+        XCTAssertFalse(controller.ready)
+        XCTAssertEqual(controller.phase, .recoveryRequired)
+    }
+
+    func testSelectingCurrentLayoutClearsPreviousDeclinedResize() async throws {
+        let backend = FakeSessionBackend(), controller: SessionController
+        controller = SessionController(backend: backend)
+        try await controller.prepare(); try await controller.switchMode(.split)
+        backend.failing = "inspect"
+        await rejects { try await controller.switchMode(.split,
+            geometry: Geometry.Resolved(totalWidth: 3440, totalHeight: 1440, presentationWidth: 1720)) }
+        XCTAssertTrue(controller.ready)
+        XCTAssertNotNil(controller.fault)
+        backend.failing = nil
+        try await controller.switchMode(.split)
+        XCTAssertNil(controller.fault)
+        XCTAssertEqual(controller.stage, "ready")
     }
 
     func testEveryFailureBoundaryInvalidatesAndRetains() async throws {

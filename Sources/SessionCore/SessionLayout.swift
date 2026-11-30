@@ -1,7 +1,7 @@
 import Foundation
 import CoreGraphics
 
-/// The Dell group keeps the same 3440×1440 outline in Full and Split.
+/// The target-display group keeps the same outline in Full and Split.
 /// Offset is measured along the shared edge, in desktop points.
 public struct SessionLayout {
     public enum Side: String, CaseIterable { case left, right, above, below }
@@ -10,31 +10,33 @@ public struct SessionLayout {
 
     public init(side: Side, offset: CGFloat) { self.side = side; self.offset = offset }
 
-    public func origin(laptop: CGSize) throws -> CGPoint {
-        let span = side == .left || side == .right ? CGFloat(1440) : CGFloat(3440)
+    public func origin(laptop: CGSize, targetSize: CGSize) throws -> CGPoint {
+        let span = side == .left || side == .right ? targetSize.height : targetSize.width
         let laptopSpan = side == .left || side == .right ? laptop.height : laptop.width
         guard offset.isFinite, offset >= -laptopSpan + 64, offset <= span - 64 else {
-            throw SplitError("Keep at least 64 points of shared edge between MacBook and Dell.")
+            throw SplitError("Keep at least 64 points of shared edge between MacBook and the target display.")
         }
         switch side {
         case .left: return CGPoint(x: -laptop.width, y: offset)
-        case .right: return CGPoint(x: 3440, y: offset)
+        case .right: return CGPoint(x: targetSize.width, y: offset)
         case .above: return CGPoint(x: offset, y: -laptop.height)
-        case .below: return CGPoint(x: offset, y: 1440)
+        case .below: return CGPoint(x: offset, y: targetSize.height)
         }
     }
 
-    public static func infer(laptop: CGRect, dell: CGRect) -> SessionLayout {
-        let local = laptop.offsetBy(dx: -dell.minX, dy: -dell.minY)
+    public static func infer(laptop: CGRect, target: CGRect) -> SessionLayout {
+        let local = laptop.offsetBy(dx: -target.minX, dy: -target.minY)
+        let targetSize = target.size
         let candidates: [(Side, CGFloat, CGFloat)] = [
             (.left, abs(local.maxX), local.minY),
-            (.right, abs(local.minX - dell.width), local.minY),
+            (.right, abs(local.minX - targetSize.width), local.minY),
             (.above, abs(local.maxY), local.minX),
-            (.below, abs(local.minY - dell.height), local.minX),
+            (.below, abs(local.minY - targetSize.height), local.minX),
         ]
         let best = candidates.min { $0.1 < $1.1 }!
         let layout = SessionLayout(side: best.0, offset: best.2)
-        return (try? layout.origin(laptop: laptop.size)) != nil ? layout : SessionLayout(side: .left, offset: 0)
+        return (try? layout.origin(laptop: laptop.size, targetSize: targetSize)) != nil
+            ? layout : SessionLayout(side: .left, offset: 0)
     }
 
     /// An 8-point corner intersection keeps the native stream live. Every candidate

@@ -9,6 +9,7 @@ final class SessionWindowMemory {
         let window: ManagedWindow
         let original: CGRect
         let temporary: CGRect
+        var role: SessionDesktopRole = .presentation
     }
     struct Initial {
         let window: ManagedWindow
@@ -97,6 +98,10 @@ final class SessionWindowMemory {
         let side = desired == .full ? desktops[1].bounds : .zero
         let windows = plannedWindows
         plannedCurrent = nil; plannedTarget = nil; plannedWindows = []
+        if currentLayout.mode == .split, desired == .split {
+            try await resizeSplit(windows, current: currentLayout, target: targetLayout)
+            return
+        }
         before = windows.map { ($0, $0.frame) }
         destinations = before.map { window, frame in
             guard let role = currentLayout.owner(of: frame) else { return WindowPlacementTarget(window: window, frame: frame, required: false) }
@@ -104,13 +109,12 @@ final class SessionWindowMemory {
                 frame: currentLayout.rebased(frame, role: role, to: targetLayout), destination: targetLayout.rect(role),
                 required: currentLayout.requiresWindowRelocation(role, to: targetLayout))
         }
-        // Decide restoration intent before modesetting can relocate windows.
-        let restores = (desired == .split ? parked : fitted).filter { entry in
+        let restores = (desired == .split ? parked : fitted.filter { $0.role == .presentation }).filter { entry in
             windows.contains { WindowAccess.same($0, entry.window) && Geometry.close($0.frame, entry.temporary) }
         }
-        // Fit in the current Presentation coordinates before its mode changes.
-        // A user-selected primary desktop need not leave Presentation at (0,0).
-        let fitting = CGRect(x: primary.minX, y: primary.minY + 28, width: 2560, height: 1412)
+        let pw = targetLayout.presentation.width
+        let fitting = CGRect(x: primary.minX, y: primary.minY + 28,
+                              width: pw, height: primary.height - 28)
         let moving = windows.filter {
             desired == .full ? Geometry.containsCenter(side, $0.frame) :
                 (Geometry.containsCenter(primary, $0.frame) &&
@@ -152,12 +156,49 @@ final class SessionWindowMemory {
             // Replaying a user's original placement must remain exact.
             // Private recovery is mandatory. Cosmetic re-expansion on Presentation
             // is best-effort once its desktop remains usable.
-            destinations.append(WindowPlacementTarget(window: entry.window, frame: original,
+            let restored = desired == .split ? Geometry.fit(original, from: targetLayout.privateDesktop,
+                                                             to: targetLayout.privateDesktop) : original
+            destinations.append(WindowPlacementTarget(window: entry.window, frame: restored,
                 destination: desired == .split ? targetLayout.privateDesktop : targetLayout.presentation,
                 required: desired == .split))
         }
         if desired == .full { parked = saved; parkedPrivateBounds = side; fitted = [] }
         else { fitted = saved; parked = [] }
+    }
+
+    /// Resize both existing desktops, retaining original intent only while the user
+    /// leaves a constrained window at the position we accepted on the last switch.
+    private func resizeSplit(_ windows: [ManagedWindow], current: SessionDesktopLayout,
+                             target: SessionDesktopLayout) async throws {
+        destinations = []; before = []
+        var nextMemory: [Saved] = []
+        for window in windows {
+            guard let role = current.owner(of: window.frame), role != .laptop else { continue }
+            let old = current.rect(role), new = target.rect(role)
+            let remembered = fitted.first {
+                $0.role == role && WindowAccess.same($0.window, window) && Geometry.close(window.frame, $0.temporary)
+            }
+            let intended = remembered?.original ?? window.frame
+            let translated = current.rebased(intended, role: role, to: target)
+            let usable = CGRect(x: new.minX, y: new.minY + 28, width: new.width, height: new.height - 28)
+            let final = Geometry.fit(translated, from: usable, to: usable)
+            if final.width < window.frame.width || final.height < window.frame.height {
+                // Shrink before moving the desktop boundary; keep it on the old desktop.
+                let temporary = Geometry.clamp(CGRect(origin: window.frame.origin, size: final.size), to: old)
+                before.append((window, window.frame))
+                do {
+                    _ = try await applyPlacement([WindowPlacementTarget(window: window, frame: temporary, destination: old)])
+                } catch {
+                    try await restoreBeforeFailure(error.localizedDescription)
+                }
+            }
+            destinations.append(WindowPlacementTarget(window: window, frame: final, destination: new,
+                required: current.requiresWindowRelocation(role, to: target)))
+            if !Geometry.close(final, translated) {
+                nextMemory.append(Saved(window: window, original: translated, temporary: final, role: role))
+            }
+        }
+        fitted = nextMemory
     }
 
     func afterSwitch() async throws {
@@ -167,7 +208,7 @@ final class SessionWindowMemory {
         parked = parked.map { Saved(window: $0.window, original: $0.original,
             temporary: accepted[$0.window.token.id] ?? $0.temporary) }
         fitted = fitted.map { Saved(window: $0.window, original: $0.original,
-            temporary: accepted[$0.window.token.id] ?? $0.temporary) }
+            temporary: accepted[$0.window.token.id] ?? $0.temporary, role: $0.role) }
     }
 
     func rebaseTemporaryLaptop(dx: CGFloat, dy: CGFloat) {
@@ -181,8 +222,8 @@ final class SessionWindowMemory {
         rebaseTemporaryLaptop(dx: next.laptop.minX - old.laptop.minX,
                               dy: next.laptop.minY - old.laptop.minY)
         fitted = fitted.map { Saved(window: $0.window,
-            original: old.rebased($0.original, role: .presentation, to: next),
-            temporary: old.rebased($0.temporary, role: .presentation, to: next)) }
+            original: old.rebased($0.original, role: $0.role, to: next),
+            temporary: old.rebased($0.temporary, role: $0.role, to: next), role: $0.role) }
     }
 
     func evacuate(desktops: [VirtualDesktop], dell: CGDirectDisplayID, laptop: CGDirectDisplayID) async throws {

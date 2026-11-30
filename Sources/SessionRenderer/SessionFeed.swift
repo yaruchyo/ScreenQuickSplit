@@ -10,6 +10,7 @@ import SessionCore
 final class SessionFeed: NSObject, SCStreamOutput, SCStreamDelegate {
     let id: CGDirectDisplayID
     let width: Int
+    let height: Int
     let refreshRate: SessionRefreshRate
     let layer = CALayer()
     private let ownership = StreamOwnership<SCStream>()
@@ -35,9 +36,9 @@ final class SessionFeed: NSObject, SCStreamOutput, SCStreamDelegate {
     var onFailure: (() -> Void)?
     var ownsStream: Bool { stream != nil }
 
-    init(id: CGDirectDisplayID, width: Int, refreshRate: SessionRefreshRate,
-         publication: PublicationGate, lease: PublicationGate.Lease) {
-        self.id = id; self.width = width; self.refreshRate = refreshRate
+    init(id: CGDirectDisplayID, width: Int, height: Int,
+         refreshRate: SessionRefreshRate, publication: PublicationGate, lease: PublicationGate.Lease) {
+        self.id = id; self.width = width; self.height = height; self.refreshRate = refreshRate
         self.publication = publication; self.lease = lease
         super.init()
         layer.contentsGravity = .resize
@@ -53,7 +54,7 @@ final class SessionFeed: NSObject, SCStreamOutput, SCStreamDelegate {
         let interval = RendererTrace.begin("FirstCompleteFrame")
         defer { RendererTrace.end("FirstCompleteFrame", interval) }
         let config = SCStreamConfiguration()
-        config.width = width; config.height = 1440
+        config.width = width; config.height = height
         config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(refreshRate.rawValue))
         config.queueDepth = 3; config.showsCursor = true; config.capturesAudio = false
         config.pixelFormat = kCVPixelFormatType_32BGRA
@@ -133,7 +134,7 @@ final class SessionFeed: NSObject, SCStreamOutput, SCStreamDelegate {
             return
         }
         guard let pixel = CMSampleBufferGetImageBuffer(sample),
-              CVPixelBufferGetWidth(pixel) == width, CVPixelBufferGetHeight(pixel) == 1440,
+              CVPixelBufferGetWidth(pixel) == width, CVPixelBufferGetHeight(pixel) == height,
               let surface = CVPixelBufferGetIOSurface(pixel)?.takeUnretainedValue() else { return }
         // Gate immediately before publication, not merely in the controller after
         // this callback has already touched a potentially visible layer.

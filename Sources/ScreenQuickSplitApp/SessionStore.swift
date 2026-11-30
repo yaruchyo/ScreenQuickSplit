@@ -55,7 +55,7 @@ struct SessionViewState: Equatable, Codable {
         if selectedMonitor == nil { return "Monitor disconnected" }
         if phase == "recovery-required" || phase == "releasing" { return "Session needs recovery" }
         if !permissionsGranted { return "Permissions required" }
-        if presentationEnabled { return "74/26 split" }
+        if presentationEnabled { return "Split active" }
         if ready && mode == .full { return "Full width · ready to split" }
         if canToggle { return "Ready to split" }
         return "Session not ready"
@@ -118,6 +118,70 @@ final class SessionStore {
     @ObservationIgnored private var timingTarget: SessionCommand?
     @ObservationIgnored private var requestToReplyMS: Double?
     @ObservationIgnored private var permissionRestartArmed = false
+    private(set) var currentSplit: SplitConfiguration = .default
+    private(set) var appliedSplit: SplitConfiguration?
+    private(set) var editingSplit = false
+    @ObservationIgnored private var requestedSplit: SplitConfiguration?
+
+    var canEditSplit: Bool {
+        state.connected && state.selectedMonitor != nil && !state.busy &&
+            (state.ready || !state.resourcesRetained)
+    }
+    var splitIsPending: Bool {
+        guard state.presentationEnabled, let appliedSplit, let width = state.selectedMonitor?.width else { return false }
+        return !currentSplit.matches(appliedSplit, totalWidth: width)
+    }
+
+    var splitFraction: Double {
+        currentSplit.fraction
+    }
+
+    var splitDimensions: (Int, Int) {
+        let w = selected?.width ?? 3440
+        let pw = currentSplit.presentationWidth(totalWidth: w)
+        return (pw, w - pw)
+    }
+
+    func selectSplit(_ config: SplitConfiguration) {
+        guard canEditSplit else { return }
+        currentSplit = config
+        commitSplit()
+    }
+
+    func setSplitFraction(_ fraction: Double) {
+        guard canEditSplit else { return }
+        editingSplit = true
+        currentSplit = .custom(fraction: fraction)
+    }
+
+    func commitSplit() {
+        editingSplit = false
+        guard canEditSplit else { return }
+        if state.presentationEnabled, let selected {
+            timingStart = clock.now; timingTarget = .split
+            enqueue(.mode(.split, selected))
+        } else {
+            saveSplitPreference()
+        }
+    }
+
+    func cancelSplitEditing() {
+        editingSplit = false
+        if let selected { currentSplit = appliedSplit ?? settings.split(for: selected.serial) }
+    }
+
+    private func saveSplitPreference() {
+        do {
+            guard let selected else { return }
+            var splits = settings.splits ?? [:]
+            splits[String(selected.serial)] = currentSplit
+            let replacement = AppSettings(serviceTag: settings.serviceTag,
+                                          monitorSerial: selected.serial,
+                                          split: currentSplit, splits: splits)
+            try persistence.save(replacement)
+            settings = replacement
+        } catch { commandError = "Cannot save the split: \(error.localizedDescription)"; publish() }
+    }
 
     private enum Intent {
         case enable(Monitor), mode(SessionCommand, Monitor), release, quit, permissions
@@ -126,8 +190,10 @@ final class SessionStore {
     init(client: SessionClient, persistence: SettingsPersistence,
          clock: SessionClock = SystemSessionClock(), diagnostics: StatusDiagnostics? = nil) {
         self.client = client; self.persistence = persistence; self.clock = clock; self.diagnostics = diagnostics
-        do { settings = try persistence.load() }
-        catch { settings = AppSettings(); commandError = "Cannot read monitor settings: \(error.localizedDescription)" }
+        do {
+            settings = try persistence.load()
+            if let saved = settings.split { currentSplit = saved }
+        } catch { settings = AppSettings(); commandError = "Cannot read monitor settings: \(error.localizedDescription)" }
         state = SessionViewState(sessionGeneration: 0, connected: false, phase: "idle", stage: "idle", mode: .unknown,
             busy: false, preparingSplit: false, ready: false, attachment: "unavailable",
             resourcesRetained: false, rendererRestartRequired: false, restarting: false,
@@ -159,7 +225,7 @@ final class SessionStore {
     func poll() {
         guard client.running, client.pending == nil, operation == nil, !restarting,
               !cleanQuitAcknowledged else { return }
-        _ = client.send(.status, displayID: nil)
+        _ = client.send(.status, displayID: nil, split: nil)
     }
 
     func refresh() {
@@ -198,9 +264,14 @@ final class SessionStore {
         guard let next else { return }
         cancelActivation()
         do {
-            let replacement = AppSettings(serviceTag: settings.serviceTag, monitorSerial: next.serial)
+            var splits = settings.splits ?? [:]
+            if let previous = selected { splits[String(previous.serial)] = currentSplit }
+            let split = settings.split(for: next.serial)
+            let replacement = AppSettings(serviceTag: settings.serviceTag, monitorSerial: next.serial,
+                                          split: split, splits: splits)
             try persistence.save(replacement)
             settings = replacement; selected = next
+            currentSplit = split; appliedSplit = nil
         } catch { commandError = "Cannot save the selected monitor: \(error.localizedDescription)" }
         publish(); poll()
     }
@@ -249,12 +320,12 @@ final class SessionStore {
         case .enable(let monitor):
             guard selected == monitor, canPrepare else { cancelActivation(); return }
             preparation = monitor
-            send(.prepare, displayID: monitor.id)
+            send(.prepare, displayID: monitor.id, split: currentSplit)
         case .mode(let command, let monitor):
             guard selected == monitor, reply?.verifiedReady == true else {
                 cancelActivation(); commandError = "The session changed before the switch could begin."; return
             }
-            send(command)
+            send(command, split: command == .split ? currentSplit : nil)
         case .release: send(.release)
         case .quit: send(.quit)
         case .permissions:
@@ -271,12 +342,13 @@ final class SessionStore {
             && !reply.resourcesRetained && !reply.busy && !reply.rendererRestartRequired && !restarting && !quitting
     }
 
-    private func send(_ command: SessionCommand, displayID: UInt32? = nil) {
-        guard client.send(command, displayID: displayID) else {
+    private func send(_ command: SessionCommand, displayID: UInt32? = nil, split: SplitConfiguration? = nil) {
+        guard client.send(command, displayID: displayID, split: split) else {
             commandError = "Cannot deliver the command: the renderer is not available."
             cancelActivation(); publish(); return
         }
         operation = command == .status ? nil : command
+        if command == .split { requestedSplit = split }
         if command != .status && !(command == .quit && restarting) {
             commandError = nil; transportError = nil
         }
@@ -288,7 +360,7 @@ final class SessionStore {
         case .started:
             sessionGeneration += 1
             connected = false; cleanQuitAcknowledged = false; transportError = nil
-            _ = client.send(.status, displayID: nil)
+            _ = client.send(.status, displayID: nil, split: nil)
         case .failure(let message, let unresolved):
             transportError = message; transportUnresolved = unresolved
             cancelActivation()
@@ -305,15 +377,33 @@ final class SessionStore {
 
     private func handle(_ command: SessionCommand, _ next: SessionReply) {
         let previous = reply
+        var splitConfirmationError: String?
         reply = next; connected = true; operation = nil
         if next.permissionsGranted || next.resourcesRetained { permissionRestartArmed = false }
         transportUnresolved = false; transportError = nil; transientMessage = nil
         let serial = selected?.serial ?? settings.monitorSerial
         selected = next.monitors.first { $0.serial == serial }
         if selected == nil, serial == nil, next.monitors.count == 1 { selected = next.monitors[0] }
+        if previous == nil, let selected { currentSplit = settings.split(for: selected.serial) }
+        appliedSplit = next.verifiedReady ? next.split : nil
+        if command == .split, let requestedSplit {
+            if next.ok, next.failure == nil, next.verifiedReady, next.mode == .split,
+               let actual = next.split, let width = selected?.width,
+               actual.matches(requestedSplit, totalWidth: width) {
+                currentSplit = requestedSplit
+                saveSplitPreference()
+            } else {
+                if let actual = next.split { currentSplit = actual }
+                if next.failure == nil {
+                    splitConfirmationError = "The renderer did not confirm the requested partition sizes."
+                }
+            }
+            self.requestedSplit = nil
+        }
         if command == .status && !next.rendererRestartRequired { restarting = false }
         if let failure = next.failure { commandError = failure }
         else if command != .status && !(command == .quit && restarting) { commandError = nil }
+        if let splitConfirmationError { commandError = splitConfirmationError }
 
         // Captured monitor identity includes display ID and serial. Replugging the
         // same serial with a fresh endpoint still cancels its old enable intent.
@@ -327,7 +417,7 @@ final class SessionStore {
             if command == .prepare {
                 if valid && next.verifiedReady && next.mode == .full && !next.busy {
                     preparation = nil
-                    send(.split)
+                    send(.split, split: currentSplit)
                     return
                 }
                 cancelActivation()
@@ -380,6 +470,7 @@ final class SessionStore {
         let mayQuit = quitting && cleanQuitAcknowledged && status == 0
         let wasQuitting = quitting
         connected = false; operation = nil; transportUnresolved = false
+        requestedSplit = nil; appliedSplit = nil; editingSplit = false
         restarting = false; quitting = false
         cancelActivation(); queued = nil
         if mayQuit {
@@ -423,8 +514,8 @@ final class SessionStore {
             let missing = [reply?.accessibility == true ? nil : "Accessibility",
                            reply?.screenRecording == true ? nil : "Screen Recording"].compactMap { $0 }.joined(separator: " and ")
             message = "\(ProductIdentity.helperDisplayName) needs \(missing) access. Grant permissions, then choose Restart / recheck."
-        } else if selected == nil { message = "Connect the selected Dell monitor to continue." }
-        else if !retained { message = "Turn on Presentation mode to prepare automatically and split the Dell." }
+        } else if selected == nil { message = "Connect the selected monitor to continue." }
+        else if !retained { message = "Turn on Presentation mode to prepare automatically and split the display." }
         else { message = reply?.message ?? "Session not verified." }
         let next = SessionViewState(sessionGeneration: sessionGeneration,
             connected: connected, phase: reply?.phase ?? "idle", stage: reply?.stage ?? "idle",

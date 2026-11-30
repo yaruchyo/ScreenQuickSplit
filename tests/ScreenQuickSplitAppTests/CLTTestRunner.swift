@@ -21,7 +21,13 @@
         try tests.testInstallationCheckIsStatusThenQuitAndReportsExit()
         try tests.testExistingSettingsAndInstanceLockRemainCompatible()
         try tests.testFIFOReaderCorrelatesFragmentedRepliesBeforeObservedExit()
-        print("ScreenQuickSplitApp: 19 hardware-free tests passed")
+        try tests.testDividerDraftNotifiesWithoutSavingOrSendingUntilCommit()
+        try tests.testActivePresetSendsOneResizeAndWaitsForGeometryConfirmation()
+        try tests.testRejectedSplitKeepsConfirmedLayoutAndReportsFailure()
+        try tests.testWrongConfirmedSplitIsNotSavedAsSuccess()
+        try tests.testFullModeSavesNextSplitWithoutChangingDisplays()
+        try tests.testSplitPreferencesArePerMonitorAndSaveErrorsVisible()
+        print("ScreenQuickSplitApp: 25 hardware-free tests passed")
     }
 }
 #endif
