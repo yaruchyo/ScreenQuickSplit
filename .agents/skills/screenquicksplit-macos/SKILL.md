@@ -38,6 +38,10 @@ description: "Navigate ScreenQuickSplit display binding, capture, Accessibility,
   transient candidates, but only fresh AX membership can clear remembered Private
   windows. Exclude menu-bar surfaces by the system-reserved region, never app name
   or a fixed window-height cutoff.
+- The source-exclusivity inventory (all processes plus the full WindowServer window
+  list) costs tens of milliseconds. Keep it off the per-tick main-thread path: health
+  and status reuse bounded positive evidence renewed in the background; attach,
+  release and display changes verify fresh. Inline checks caused periodic frame hitches.
 - Diagnose the actual helper generation and owned destination before live changes.
   Preserve cleanup obligations, state/lock files and durable setup receipts.
 - Stable signing supports permission continuity. Use the configured key; observe

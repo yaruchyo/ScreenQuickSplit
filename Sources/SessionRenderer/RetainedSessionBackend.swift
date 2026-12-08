@@ -412,6 +412,7 @@ final class RetainedSessionBackend: SessionBackend {
     func inspectBefore(_ mode: WorkspaceMode, geometry: Geometry.Resolved?) async throws {
         let interval = RendererTrace.begin("WindowInspection")
         defer { RendererTrace.end("WindowInspection", interval) }
+        attachment.expireSourceEvidence()
         try ensureAttachment()
         guard let current = currentLayout() else { throw SplitError("Desktop layout is unavailable.") }
         if let geometry { try SessionTopology.rejectKnownUnsupportedModes(desktops, resolved: geometry) }
@@ -450,6 +451,7 @@ final class RetainedSessionBackend: SessionBackend {
         let interval = RendererTrace.begin("TopologyTransition")
         defer { RendererTrace.end("TopologyTransition", interval) }
         guard let laptop, let previous = resolved else { throw SplitError("Missing MacBook identity or geometry.") }
+        attachment.expireSourceEvidence()
         let next = geometry ?? previous
         let placement = arrangements.target(mode, resolved: next)
         if next != previous {

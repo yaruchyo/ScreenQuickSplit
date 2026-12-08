@@ -9,13 +9,28 @@ final class ProcessNameOutputAttachment: NativeOutputAttachment {
     let preflight: [String: Any]
     private weak var carrier: NSWindow?
     private var attachPreflight: [String: Any] = [:]
+    /// Steady-state health and status replies reuse positive exclusivity evidence
+    /// for at most this interval. Attach and release always verify it fresh.
+    private var sourceEvidence = SourceEvidenceCache(maximumAge: 2, prefetchAge: 1)
+    private let inventoryQueue = DispatchQueue(label: "local.screenquicksplit.source-inventory", qos: .userInitiated)
+    private var workspaceObservers: [NSObjectProtocol] = []
     private lazy var session = OutputAttachmentSession(effects: OutputAttachmentEffects(
-        observe: { [unowned self] identity in self.observation(identity) },
+        observe: { [unowned self] identity in self.observation(identity, fresh: true) },
         setIndependent: { ScreenQuickSplitOutputSetIndependent($0, $1) },
         selectSource: { ScreenQuickSplitOutputSelectOwnProcess($0, $1) },
         setPresentation: { ScreenQuickSplitOutputSetPresentation($0, $1) }))
 
-    init() { preflight = ScreenQuickSplitOutputPreflight() as? [String: Any] ?? [:] }
+    init() {
+        preflight = ScreenQuickSplitOutputPreflight() as? [String: Any] ?? [:]
+        // Only another process can break exclusivity; expire on any launch/quit.
+        let center = NSWorkspace.shared.notificationCenter
+        workspaceObservers = [NSWorkspace.didLaunchApplicationNotification,
+                              NSWorkspace.didTerminateApplicationNotification].map { name in
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.sourceEvidence.expire() }
+            }
+        }
+    }
     var available: Bool { preflight["available"] as? Bool == true }
     var cleanupPending: Bool { session.state.cleanupPending }
     var cleanupContext: OutputCleanupContext { session.state.cleanupContext }
@@ -28,7 +43,7 @@ final class ProcessNameOutputAttachment: NativeOutputAttachment {
                 ["cleanup_pending": cleanupPending, "cleanup_context": cleanupContext.rawValue,
                  "last_attach_preflight": attachPreflight])
         }
-        var raw = ScreenQuickSplitOutputObserve(identity.display, identity.serial, identity.window) as? [String: Any] ?? [:]
+        var raw = observe(identity, fresh: false)
         raw["cleanup_pending"] = cleanupPending
         raw["cleanup_context"] = cleanupContext.rawValue
         raw["window_visible"] = carrier?.isVisible ?? false
@@ -38,9 +53,37 @@ final class ProcessNameOutputAttachment: NativeOutputAttachment {
         return AttachmentSnapshot(identity: identity, bound: bound, detail: raw)
     }
 
-    private func observation(_ identity: OutputBindingIdentity) -> OutputBindingObservation {
-        observation(identity, raw: ScreenQuickSplitOutputObserve(identity.display, identity.serial, identity.window)
-                    as? [String: Any] ?? [:])
+    func expireSourceEvidence() { sourceEvidence.expire() }
+
+    /// Cheap role/identity readback every time; the process/window inventory
+    /// behind source_exclusive comes from the bounded evidence cache.
+    private func observe(_ identity: OutputBindingIdentity, fresh: Bool) -> [String: Any] {
+        var raw = ScreenQuickSplitOutputObserve(identity.display, identity.serial, 0) as? [String: Any] ?? [:]
+        let now = ProcessInfo.processInfo.systemUptime
+        raw["source_exclusive"] = sourceEvidence.exclusive(window: identity.window, now: now, fresh: fresh) {
+            ScreenQuickSplitOutputSourceExclusive(identity.window)
+        }
+        prefetchSourceEvidence(window: identity.window, now: now)
+        return raw
+    }
+
+    /// The process and window inventories are thread-safe and take tens of
+    /// milliseconds; renew valid evidence off the main thread so steady-state
+    /// health checks never block frame delivery. Mutations still verify inline.
+    private func prefetchSourceEvidence(window: UInt32, now: Double) {
+        guard let token = sourceEvidence.beginPrefetch(window: window, now: now) else { return }
+        inventoryQueue.async { [weak self] in
+            let result = ScreenQuickSplitOutputSourceExclusive(window)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    self?.sourceEvidence.finishPrefetch(token, window: window, startedAt: now, result: result)
+                }
+            }
+        }
+    }
+
+    private func observation(_ identity: OutputBindingIdentity, fresh: Bool = false) -> OutputBindingObservation {
+        observation(identity, raw: observe(identity, fresh: fresh))
     }
 
     private func observation(_ identity: OutputBindingIdentity, raw: [String: Any]) -> OutputBindingObservation {
@@ -65,6 +108,7 @@ final class ProcessNameOutputAttachment: NativeOutputAttachment {
         let identity = OutputBindingIdentity(display: display, serial: CGDisplaySerialNumber(display),
                                              window: UInt32(window.windowNumber), pid: getpid())
         carrier = window
+        sourceEvidence.expire()
         let displaySize = CGDisplayBounds(display).size
         let carrierBacking = window.convertToBacking(window.contentView?.bounds ?? .zero).size
         guard displaySize.width >= 100, displaySize.height >= 100,
@@ -72,7 +116,7 @@ final class ProcessNameOutputAttachment: NativeOutputAttachment {
             throw SplitError("Output attachment requires one exclusive carrier matching the target display size.")
         }
         try await session.attach(identity) {
-            let raw = ScreenQuickSplitOutputObserve(display, identity.serial, identity.window) as? [String: Any] ?? [:]
+            let raw = self.observe(identity, fresh: true)
             self.attachPreflight = raw
             self.attachPreflight["window_visible"] = window.isVisible
             let before = self.observation(identity, raw: raw)
@@ -104,6 +148,7 @@ final class ProcessNameOutputAttachment: NativeOutputAttachment {
         guard identity.display == display, window === carrier else {
             throw SplitError("Original output carrier is unavailable; cleanup is retained.")
         }
+        sourceEvidence.expire()
         try await session.release(preservingNative: preservingNative)
         carrier = nil
     }
