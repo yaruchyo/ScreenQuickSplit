@@ -33,7 +33,8 @@ final class SessionWindowMemory {
     func checkpoint(_ config: PhysicalConfiguration, dell: CGDirectDisplayID) async throws {
         warningApplications = []
         let required = config.entries.filter { $0.id == dell }.map(\.bounds)
-        let inspection = try await WindowAccess.inspect(in: config.entries.map(\.bounds), requiredRegions: required)
+        let inspection = try await WindowAccess.inspect(in: config.entries.map(\.bounds),
+            requirements: required.map { WindowRelocationRequirement(source: $0) })
         noteSkipped(inspection.skippedApplications)
         let windows = inspection.windows
         try requireWindowed(windows.filter { window in required.contains { Geometry.containsCenter($0, window.frame) } })
@@ -78,12 +79,12 @@ final class SessionWindowMemory {
             ? [.presentation, .privateDesktop, .laptop] : [.presentation, .laptop]
         let affected = roles.filter { current.requiresWindowRelocation($0, to: target) }
         let inspected = roles.filter { $0 != .laptop || affected.contains($0) || !parked.isEmpty }
+        let requirements = affected.compactMap { current.windowRequirement($0, to: target) }
         let inspection = try await WindowAccess.inspect(in: inspected.map { current.rect($0) },
-            requiredRegions: affected.map { current.rect($0) },
-            requiredPIDs: Set(parked.map { $0.window.pid }))
+            requirements: requirements, requiredWindows: parked.map(\.window))
         noteSkipped(inspection.skippedApplications)
         try requireWindowed(inspection.windows.filter { window in
-            current.owner(of: window.frame).map { affected.contains($0) } == true
+            requirements.contains { $0.requiresMove(window.frame) }
         })
         plannedWindows = inspection.windows
         plannedCurrent = current; plannedTarget = target
@@ -107,7 +108,7 @@ final class SessionWindowMemory {
             guard let role = currentLayout.owner(of: frame) else { return WindowPlacementTarget(window: window, frame: frame, required: false) }
             return WindowPlacementTarget(window: window,
                 frame: currentLayout.rebased(frame, role: role, to: targetLayout), destination: targetLayout.rect(role),
-                required: currentLayout.requiresWindowRelocation(role, to: targetLayout))
+                required: currentLayout.windowRequirement(role, to: targetLayout)?.requiresMove(frame) ?? false)
         }
         let restores = (desired == .split ? parked : fitted.filter { $0.role == .presentation }).filter { entry in
             windows.contains { WindowAccess.same($0, entry.window) && Geometry.close($0.frame, entry.temporary) }
@@ -189,7 +190,7 @@ final class SessionWindowMemory {
                 shrinks.append(WindowPlacementTarget(window: window, frame: temporary, destination: old))
             }
             destinations.append(WindowPlacementTarget(window: window, frame: final, destination: new,
-                required: current.requiresWindowRelocation(role, to: target)))
+                required: current.windowRequirement(role, to: target)?.requiresMove(window.frame) ?? false))
             if !Geometry.close(final, translated) {
                 nextMemory.append(Saved(window: window, original: translated, temporary: final, role: role))
             }

@@ -148,6 +148,8 @@ static BOOL sourceExclusive(CGWindowID expected) {
     return valid && owned == 1;
 }
 
+BOOL ScreenQuickSplitOutputSourceExclusive(CGWindowID window) { return sourceExclusive(window); }
+
 NSDictionary *ScreenQuickSplitOutputDisplayRole(CGDirectDisplayID display) {
     if (!verified || !display) return @{};
     @try {

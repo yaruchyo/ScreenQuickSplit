@@ -28,6 +28,8 @@ protocol NativeOutputAttachment: AnyObject {
     func relinquish(window: NSWindow, from display: CGDirectDisplayID) async throws
     func destinationRemoved(window: NSWindow, from display: CGDirectDisplayID) throws
     func invalidateDestination(_ display: CGDirectDisplayID)
+    /// Require fresh source evidence for the next observation (display changes).
+    func expireSourceEvidence()
 }
 
 final class SessionCarrier: NSWindow {

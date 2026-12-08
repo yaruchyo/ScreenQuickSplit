@@ -110,6 +110,17 @@ public struct SessionDesktopLayout: Equatable {
         return (role == .privateDesktop && mode == .split && next.mode == .full) ||
             old.origin != new.origin || new.width < old.width || new.height < old.height
     }
+
+    public func windowRequirement(_ role: SessionDesktopRole, to next: SessionDesktopLayout) -> WindowRelocationRequirement? {
+        guard requiresWindowRelocation(role, to: next) else { return nil }
+        let old = rect(role), new = next.rect(role)
+        // Only a desktop retained at the same origin has provably unchanged
+        // content space. A disappearing Private desktop always requires moves.
+        let retained = old.origin == new.origin && !(role == .privateDesktop && next.mode == .full)
+        let unchanged = retained ? CGRect(x: new.minX, y: new.minY + 28,
+                                          width: new.width, height: max(0, new.height - 28)) : nil
+        return WindowRelocationRequirement(source: old, unchanged: unchanged)
+    }
 }
 
 public struct SessionLayoutMemory {

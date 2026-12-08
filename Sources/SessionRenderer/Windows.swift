@@ -9,7 +9,7 @@ import SessionCore
 final class AXWindowToken: @unchecked Sendable {
     let id = UUID()
     fileprivate let element: AXUIElement
-    fileprivate init(_ element: AXUIElement) { self.element = element }
+    init(_ element: AXUIElement) { self.element = element }
 }
 
 struct ManagedWindow: Sendable {
@@ -46,7 +46,7 @@ private struct AXApplicationSnapshot: Sendable {
     let name: String
 }
 
-private enum AXReadFailure: Error {
+enum AXReadFailure: Error {
     case response(AXError)
     case malformed
     case budget
@@ -156,26 +156,14 @@ private final class AXWindowExecutor: @unchecked Sendable {
 
     private func frame(_ element: AXUIElement, operation: AXOperation,
                        until deadline: Double? = nil) throws -> CGRect {
-        let p = try read(element, kAXPositionAttribute, operation: operation, until: deadline)
-        let s = try read(element, kAXSizeAttribute, operation: operation, until: deadline)
-        guard CFGetTypeID(p) == AXValueGetTypeID(), CFGetTypeID(s) == AXValueGetTypeID() else {
-            throw AXReadFailure.malformed
-        }
-        var position = CGPoint.zero
-        var size = CGSize.zero
-        guard AXValueGetValue(p as! AXValue, .cgPoint, &position),
-              AXValueGetValue(s as! AXValue, .cgSize, &size),
-              position.x.isFinite, position.y.isFinite, size.width.isFinite, size.height.isFinite,
-              size.width > 0, size.height > 0 else { throw AXReadFailure.malformed }
-        return CGRect(origin: position, size: size)
+        try AXWindowReader.frame(element) { try read($0, $1, operation: operation, until: deadline) }
     }
 
     func inspect(_ app: AXApplicationSnapshot, regions: [CGRect], attempt: Int,
-                 operation: AXOperation) throws -> [ManagedWindow] {
+                 requiredWindows: [ManagedWindow], excludedRegions: [CGRect], previous: AXApplicationInspection?,
+                 operation: AXOperation) throws -> AXApplicationInspection {
         operation.lastReadAttribute = nil
-        do { return try inspectWindows(app, regions: regions, attempt: attempt, operation: operation) }
-        catch is CancellationError { throw CancellationError() }
-        catch {
+        func failed(_ error: Error) {
             var fields: [String: Any] = ["application": app.name, "pid": app.pid,
                 "attribute": operation.lastReadAttribute as Any? ?? NSNull(),
                 "attempt": attempt, "calls": operation.budget.calls,
@@ -189,51 +177,34 @@ private final class AXWindowExecutor: @unchecked Sendable {
             default: fields["failure"] = "unexpected-inspection-error"
             }
             Diagnostics.record("window-inspection-failed", fields)
-            throw error
         }
-    }
-
-    private func inspectWindows(_ app: AXApplicationSnapshot, regions: [CGRect], attempt: Int,
-                 operation: AXOperation) throws -> [ManagedWindow] {
         operation.callCeiling = min(0.45, 0.15 * Double(attempt))
         let deadline = min(operation.deadline, ProcessInfo.processInfo.systemUptime + 0.8)
         let application = AXUIElementCreateApplication(app.pid)
-        guard let list = try read(application, kAXWindowsAttribute, operation: operation, until: deadline) as? [AXUIElement] else {
-            throw AXReadFailure.malformed
-        }
-        // CG established an on-screen ordinary window for this app. An empty AX
-        // list while it catches up is not proof there is nothing to protect.
-        guard !list.isEmpty else { throw AXReadFailure.response(.cannotComplete) }
-        var found: [ManagedWindow] = []
-        for element in list {
-            let managed = try AXWindowClassification.isManaged { key in
-                guard let value = try read(element, key, operation: operation, until: deadline) as? String else {
-                    throw AXReadFailure.malformed
-                }
-                return value
-            }
-            guard managed else { continue }
-            guard let minimized = try read(element, kAXMinimizedAttribute, operation: operation, until: deadline) as? Bool else {
+        do {
+            guard let list = try read(application, kAXWindowsAttribute, operation: operation, until: deadline) as? [AXUIElement] else {
                 throw AXReadFailure.malformed
             }
-            if minimized { continue }
-            // An unreadable frame is not evidence that the window is elsewhere.
-            let rect = try frame(element, operation: operation, until: deadline)
-            guard regions.contains(where: { Geometry.containsCenter($0, rect) }) else { continue }
-            let fullScreen: Bool
-            do {
-                guard let value = try read(element, "AXFullScreen", operation: operation, until: deadline) as? Bool else {
-                    throw AXReadFailure.malformed
-                }
-                fullScreen = value
-            } catch AXReadFailure.response(let error) where error == .attributeUnsupported || error == .noValue {
-                // AXFullScreen is optional (notably for dialogs); IPC failure is not.
-                fullScreen = false
+            // CG can still show windows while AX catches up. Only a fresh CG
+            // snapshot may remove those candidates after an empty AX response.
+            if list.isEmpty {
+                let error = AXReadFailure.response(.cannotComplete)
+                failed(error)
+                return AXApplicationInspection(issues: [AXWindowReadIssue(token: nil, frame: nil, error: error)],
+                                               listedTokens: [])
             }
-            found.append(ManagedWindow(token: token(element, pid: app.pid), pid: app.pid,
-                                       frame: rect, fullScreen: fullScreen, appName: app.name))
+            return try AXWindowReader.inspect(elements: list, regions: regions, requiredWindows: requiredWindows,
+                excludedRegions: excludedRegions, previous: previous,
+                read: { try self.read($0, $1, operation: operation, until: deadline) },
+                makeWindow: { ManagedWindow(token: self.token($0, pid: app.pid), pid: app.pid,
+                    frame: $1, fullScreen: $2, appName: app.name) },
+                token: { self.token($0, pid: app.pid) }, failed: failed)
+        } catch is CancellationError { throw CancellationError() }
+        catch {
+            failed(error)
+            return AXApplicationInspection(windows: previous?.windows ?? [],
+                issues: [AXWindowReadIssue(token: nil, frame: nil, error: error)])
         }
-        return found
     }
 
     private enum Observation { case frame(CGRect), closed, unreadable }
@@ -346,44 +317,35 @@ private final class AXWindowExecutor: @unchecked Sendable {
 @MainActor
 enum WindowAccess {
     static func windows(in regions: [CGRect]) async throws -> [ManagedWindow] {
-        try await inspect(in: regions, requiredRegions: regions).windows
+        try await inspect(in: regions, requirements: regions.map { WindowRelocationRequirement(source: $0) }).windows
     }
 
-    /// Fail only when an unreadable app owns a window on a desktop that needs a
-    /// verified move. Optional layout memories may be omitted, never invented.
-    static func inspect(in regions: [CGRect], requiredRegions: [CGRect],
-                        requiredPIDs: Set<pid_t> = []) async throws -> WindowInspection {
+    /// Fail only for unresolved windows needing a verified move. Optional layout
+    /// memories may be omitted, never invented; readable siblings are retained.
+    static func inspect(in regions: [CGRect], requirements: [WindowRelocationRequirement],
+                        requiredWindows: [ManagedWindow] = []) async throws -> WindowInspection {
         try Task.checkCancellation()
-        guard let visible = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
-            as? [[String: Any]] else {
-            throw SplitError("Cannot inspect on-screen windows. Nothing was moved.")
-        }
-        let owners = Set(visible.compactMap { info -> pid_t? in
-            guard (info[kCGWindowLayer as String] as? Int) == 0,
-                  let bounds = info[kCGWindowBounds as String] as? [String: Any],
-                  let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary),
-                  regions.contains(where: { Geometry.containsCenter($0, rect) }) ||
-                    requiredRegions.contains(where: { $0.intersects(rect) }) else { return nil }
-            return info[kCGWindowOwnerPID as String] as? pid_t
-        })
-        let requiredOwners = Set(visible.compactMap { info -> pid_t? in
-            guard (info[kCGWindowLayer as String] as? Int) == 0,
-                  let bounds = info[kCGWindowBounds as String] as? [String: Any],
-                  let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary),
-                  requiredRegions.contains(where: { $0.intersects(rect) }) else { return nil }
-            return info[kCGWindowOwnerPID as String] as? pid_t
-        }).union(requiredPIDs)
+        let snapshot = try visibleWindows()
+        let visible = snapshot.windows
+        let requiredPIDs = Set(requiredWindows.map(\.pid))
+        let owners = Set(visible.filter { window in
+            regions.contains { Geometry.containsCenter($0, window.frame) } ||
+                requirements.contains { $0.requiresMove(window.frame) }
+        }.map(\.pid))
+        let requiredOwners = Set(visible.filter { window in
+            requirements.contains { $0.requiresMove(window.frame) }
+        }.map(\.pid)).union(requiredPIDs)
         // Snapshot Cocoa on MainActor. Only these values cross to the AX queue.
         let apps = NSWorkspace.shared.runningApplications.compactMap { app -> AXApplicationSnapshot? in
             let pid = app.processIdentifier
             guard pid != getpid(), pid != getppid(), app.activationPolicy == .regular,
-                  !app.isHidden, owners.contains(pid) || requiredPIDs.contains(pid) else { return nil }
+                  (!app.isHidden && owners.contains(pid)) || requiredPIDs.contains(pid) else { return nil }
             return AXApplicationSnapshot(pid: pid, name: app.localizedName ?? "Application")
         }.sorted { requiredOwners.contains($0.pid) && !requiredOwners.contains($1.pid) }
         let operation = AXOperation(duration: 4, calls: 768)
         var policy = WindowPlacementPolicy(ids: apps.map { $0.pid }, start: ProcessInfo.processInfo.systemUptime,
                                            duration: 4, maximumAttempts: 3)
-        var found: [ManagedWindow] = []
+        var results: [pid_t: AXApplicationInspection] = [:]
         var terminal = Set<pid_t>()
         var round = 0
         while !policy.pending.isEmpty {
@@ -394,38 +356,91 @@ enum WindowAccess {
                 attempted = true
                 let attempt = policy.attempts[app.pid, default: 1]
                 do {
-                    let windows = try await AXWindowExecutor.shared.run(operation) {
-                        try $0.inspect(app, regions: regions, attempt: attempt, operation: operation)
+                    let remembered = requiredWindows.filter { $0.pid == app.pid }
+                    let previous = results[app.pid]
+                    let result = try await AXWindowExecutor.shared.run(operation) {
+                        try $0.inspect(app, regions: regions, attempt: attempt,
+                                       requiredWindows: remembered, excludedRegions: snapshot.menuBars,
+                                       previous: previous, operation: operation)
                     }
-                    found.append(contentsOf: windows)
-                    policy.accept(app.pid)
+                    results[app.pid] = result
+                    let issues = result.requiredIssues(requirements: requirements,
+                        visible: visible.filter { $0.pid == app.pid }, requiredWindows: remembered)
+                    if issues.isEmpty { policy.accept(app.pid) }
+                    else if !issues.contains(where: \.retryable) { terminal.insert(app.pid) }
                 } catch is CancellationError { policy.cancel(); throw CancellationError() }
-                catch AXReadFailure.response(let error) where error != .cannotComplete && error != .invalidUIElement {
-                    // A permanent attribute/permission failure still fails closed.
-                    terminal.insert(app.pid)
-                } catch { /* Retry only these unresolved applications. */ }
+                catch { /* Retry only these unresolved applications. */ }
                 // Optional restoration must not consume repeated AX attempts.
                 if !requiredOwners.contains(app.pid), policy.pending.contains(app.pid) {
                     terminal.insert(app.pid)
                 }
             }
-            if !attempted || policy.pending.isEmpty { break }
+            if !attempted || policy.pending.isEmpty || policy.pending.allSatisfy({ terminal.contains($0) }) { break }
             round += 1
             try await pause(until: operation.deadline, seconds: Double(round) * 0.12)
         }
-        let unresolved = apps.filter { policy.pending.contains($0.pid) }
-        let required = unresolved.filter { requiredOwners.contains($0.pid) }
+        // Recheck ephemeral CG surfaces after AX. Never turn an IPC error into
+        // proof of closure, and never discharge a remembered window by CG alone.
+        let fresh = try visibleWindows().windows
+        // An application that gains an affected window during inspection has no
+        // checkpoint. Decline before setters rather than trusting the old list.
+        let inspectedPIDs = Set(apps.map(\.pid))
+        let appeared = NSWorkspace.shared.runningApplications.compactMap { app -> AXApplicationSnapshot? in
+            let pid = app.processIdentifier
+            guard pid != getpid(), pid != getppid(), !inspectedPIDs.contains(pid),
+                  app.activationPolicy == .regular, !app.isHidden,
+                  fresh.contains(where: { window in
+                      window.pid == pid && requirements.contains { $0.requiresMove(window.frame) }
+                  }) else { return nil }
+            return AXApplicationSnapshot(pid: pid, name: app.localizedName ?? "Application")
+        }
+        let required = apps.filter { app in
+            guard let result = results[app.pid] else {
+                return requiredPIDs.contains(app.pid) || fresh.contains { window in
+                    window.pid == app.pid && requirements.contains { $0.requiresMove(window.frame) }
+                }
+            }
+            if result.hasChangedRequiredCandidates(from: visible.filter { $0.pid == app.pid },
+                to: fresh.filter { $0.pid == app.pid }, requirements: requirements) { return true }
+            return !result.requiredIssues(requirements: requirements,
+                visible: fresh.filter { $0.pid == app.pid },
+                requiredWindows: requiredWindows.filter { $0.pid == app.pid }).isEmpty
+        } + appeared
+        let skipped = apps.filter { results[$0.pid]?.issues.isEmpty != true }.map(\.name)
+        let found = apps.flatMap { results[$0.pid]?.windows ?? [] }
         Diagnostics.record("window-inspection-result", ["applications": apps.count,
             "required_applications": requiredOwners.count, "windows": found.count,
             "unresolved_required": required.map(\.name),
-            "skipped_optional": unresolved.filter { !requiredOwners.contains($0.pid) }.map(\.name),
+            "skipped_optional": skipped.filter { name in !required.contains { $0.name == name } },
+            "required_candidates": fresh.filter { window in requirements.contains { $0.requiresMove(window.frame) } }
+                .map { ["pid": $0.pid, "window_id": $0.id,
+                        "frame": [$0.frame.minX, $0.frame.minY, $0.frame.width, $0.frame.height]] as [String: Any] },
             "elapsed_ms": (ProcessInfo.processInfo.systemUptime - (operation.deadline - 4)) * 1000])
-        guard required.isEmpty else { throw inspectionError(required) }
-        return WindowInspection(windows: found, skippedApplications: unresolved.map(\.name))
+        guard required.isEmpty else {
+            let disabled = required.filter { app in
+                results[app.pid]?.issues.contains { issue in
+                    if case AXReadFailure.response(.apiDisabled) = issue.error { return true }
+                    return false
+                } == true
+            }
+            let detail = disabled.isEmpty ? "" : " macOS denied Accessibility access to \(Set(disabled.map(\.name)).sorted().joined(separator: ", "))."
+            throw SplitError("Cannot verify windows that need to move in \(Set(required.map(\.name)).sorted().joined(separator: ", ")).\(detail) Nothing was moved.")
+        }
+        return WindowInspection(windows: found, skippedApplications: skipped)
     }
 
-    private static func inspectionError(_ apps: [AXApplicationSnapshot]) -> SplitError {
-        SplitError("Cannot inspect windows in \(Set(apps.map { $0.name }).sorted().joined(separator: ", ")). Nothing was moved.")
+    private static func visibleWindows() throws -> (windows: [VisibleWindow], menuBars: [CGRect]) {
+        guard let records = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+            as? [[String: Any]] else {
+            throw SplitError("Cannot inspect on-screen windows. Nothing was moved.")
+        }
+        let menuBars = NSScreen.screens.compactMap { screen -> CGRect? in
+            let top = screen.frame.maxY - screen.visibleFrame.maxY
+            guard top > 0 else { return nil }
+            return cocoaRect(CGRect(x: screen.frame.minX, y: screen.visibleFrame.maxY,
+                                    width: screen.frame.width, height: top))
+        }
+        return (VisibleWindow.candidates(records, menuBars: menuBars), menuBars)
     }
 
     static func same(_ a: ManagedWindow, _ b: ManagedWindow) -> Bool { a.token.id == b.token.id }
