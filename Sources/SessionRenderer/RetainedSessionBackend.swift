@@ -671,7 +671,7 @@ final class RetainedSessionBackend: SessionBackend {
         }
         // Preserve accepted display-local window coordinates through restoration.
         let physical = useTarget ? [target, laptop] : [laptop]
-        let inspection = try await WindowAccess.inspect(in: physical.map { CGDisplayBounds($0) }, requiredRegions: [])
+        let inspection = try await WindowAccess.inspect(in: physical.map { CGDisplayBounds($0) }, requirements: [])
         memory.noteSkipped(inspection.skippedApplications)
         let windows = inspection.windows
         let locals = windows.compactMap { window -> (ManagedWindow, CGDirectDisplayID, CGRect)? in

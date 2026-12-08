@@ -33,7 +33,11 @@ description: "Navigate ScreenQuickSplit display binding, capture, Accessibility,
   MonitorPanel can lag CoreGraphics; use the bounded preparation wait for consistent
   role evidence while continuing to reject removal, identity loss and presentation.
 - AX window lists may contain non-window elements. Classify role first; a failed
-  read of a real window is not evidence that it closed.
+  read of a real window is not evidence that it closed. Retain readable siblings;
+  scope unresolved reads to per-window relocation needs. CG visibility can clear
+  transient candidates, but only fresh AX membership can clear remembered Private
+  windows. Exclude menu-bar surfaces by the system-reserved region, never app name
+  or a fixed window-height cutoff.
 - Diagnose the actual helper generation and owned destination before live changes.
   Preserve cleanup obligations, state/lock files and durable setup receipts.
 - Stable signing supports permission continuity. Use the configured key; observe
