@@ -12,6 +12,7 @@ TOP_LEVEL = {
     "screenquicksplit-architecture",
     "screenquicksplit-context",
     "screenquicksplit-development",
+    "screenquicksplit-experiments",
     "screenquicksplit-macos",
 }
 EXPECTED = TOP_LEVEL | {"screenquicksplit-mail-colorsync"}

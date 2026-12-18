@@ -67,11 +67,13 @@ checks the source and bundle identity. Keep bundle IDs and window-owner names st
 
 ### Release merged pull request
 
-`.github/workflows/release.yml` listens only for `pull_request_target: closed` into
-`main`, and runs its job only when `merged == true`. The base-repository event
-allows publication after merging fork PRs too. It never checks out an unmerged PR
-head. Opening/updating a PR, closing without merging, branch pushes, and tag pushes
-do not build or publish. A closed unmerged PR can show a skipped workflow.
+`.github/workflows/release.yml` runs on pushes to `main`. It queries GitHub for
+pull requests associated with the pushed tip and requires exactly one merged PR
+into this repository's `main` with that exact merge SHA. This supports merged
+fork PRs without checking out an unmerged head or requiring a privileged PR trigger.
+A direct push without a matching PR skips publication. API errors and ambiguous
+matches fail the run. If GitHub has not yet linked a merge, rerun the original
+push workflow once the association is visible.
 
 The release sequence is:
 

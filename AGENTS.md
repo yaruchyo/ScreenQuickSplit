@@ -14,10 +14,10 @@
 
 - Consult the relevant skills first for product context, architecture, workflows and
   constraints. Follow linked references for detail; source defines implementation.
-- When behavior is unclear, inspect source, tests and relevant existing experiments.
-  If uncertainty remains, run a focused experiment in a new descriptive folder under
-  `build/experiments/`. Preserve earlier evidence; record the question, result and
-  limitations. Live display or system changes require explicit authorization.
+- When behavior is unclear, inspect source, tests and prior evidence. Use
+  [Experiments](.agents/skills/screenquicksplit-experiments/SKILL.md) to plan,
+  compare and validate new trials under `build/experiments/`. Preserve earlier
+  evidence. Live display or system changes require explicit authorization.
 - After behavior or architecture changes, check the relevant skills and references.
   Correct inaccurate guidance and retain durable, non-obvious lessons that prevent
   repeated mistakes. Not every code change needs a skill update.
