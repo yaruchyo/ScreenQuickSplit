@@ -21,6 +21,7 @@ final class SessionFeed: NSObject, SCStreamOutput, SCStreamDelegate {
     private let lease: PublicationGate.Lease
     private let firstFrame = FirstFrameSignal()
     private var timing = CaptureTiming()
+    private var trace: [[Double]] = []
     private var timingStarted = 0.0
     // SCK displayTime is mach absolute time. Use the same clock for callbacks;
     // these observations end at layer assignment, not physical scanout.
@@ -41,9 +42,13 @@ final class SessionFeed: NSObject, SCStreamOutput, SCStreamDelegate {
         self.id = id; self.width = width; self.height = height; self.refreshRate = refreshRate
         self.publication = publication; self.lease = lease
         super.init()
+        layer.isOpaque = true
         layer.contentsGravity = .resize
         layer.actions = ["contents": NSNull(), "bounds": NSNull(), "position": NSNull()]
     }
+
+    var carrierIsClear: (() -> Bool)?
+    var onIsolationLoss: (() -> Void)?
 
     func start(content: SCShareableContent, excluding carrier: CGWindowID) async throws {
         try publication.require(lease)
@@ -58,8 +63,10 @@ final class SessionFeed: NSObject, SCStreamOutput, SCStreamDelegate {
         config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(refreshRate.rawValue))
         config.queueDepth = 3; config.showsCursor = true; config.capturesAudio = false
         config.pixelFormat = kCVPixelFormatType_32BGRA
+        config.captureResolution = .nominal
+        if #available(macOS 15, *) { config.captureDynamicRange = .SDR }
         let filter = SCContentFilter(display: display,
-            excludingWindows: content.windows.filter { $0.windowID == carrier })
+            excludingWindows: carrierIsClear == nil ? content.windows.filter { $0.windowID == carrier } : [])
         let next = SCStream(filter: filter, configuration: config, delegate: self)
         try next.addStreamOutput(self, type: .screen, sampleHandlerQueue: .main)
         // Own before awaiting: failure/cancellation does not imply stop completed.
@@ -113,6 +120,11 @@ final class SessionFeed: NSObject, SCStreamOutput, SCStreamDelegate {
             return
         }
         guard accepting, publication.permits(lease) else { return }
+        if let carrierIsClear, !carrierIsClear() {
+            if let onIsolationLoss { onIsolationLoss() }
+            else { fail(SplitError("The output carrier is no longer isolated from capture.")) }
+            return
+        }
         switch status {
         case .idle:
             // Unchanged content is healthy. Do not invent an age-based watchdog
@@ -125,7 +137,7 @@ final class SessionFeed: NSObject, SCStreamOutput, SCStreamDelegate {
         case .stopped:
             return
         case .blank, .suspended:
-            fail(SplitError("Screen capture source became unavailable."))
+            fail(SplitError("Screen capture source became unavailable (status \(raw))."))
             return
         case .started:
             return
@@ -139,17 +151,32 @@ final class SessionFeed: NSObject, SCStreamOutput, SCStreamDelegate {
         // Gate immediately before publication, not merely in the controller after
         // this callback has already touched a potentially visible layer.
         guard publication.permits(lease) else { return }
+        let assigning = Diagnostics.traceFrames ? Self.timestamp() : 0
         retained = pixel
         layer.contents = surface
+        if layer.superlayer != nil { CATransaction.flush() }
         let submitted = Self.timestamp()
         let displayed = (attachments.first?[.displayTime] as? NSNumber).map {
             $0.doubleValue * Self.secondsPerTick
         }
-        timing.recordFrame(displayedAt: displayed, receivedAt: received, submittedAt: submitted)
         frames += 1
+        if Diagnostics.traceFrames {
+            trace.append([displayed ?? 0, received, assigning, submitted])
+            if trace.count >= 60 { flushTrace() }
+        }
+        timing.recordFrame(displayedAt: displayed, receivedAt: received, submittedAt: submitted)
         lastFrame = ProcessInfo.processInfo.systemUptime
         firstFrame.finish(.success(()))
         reportTiming(at: submitted)
+    }
+
+    // Only numbers go to the bounded diagnostics queue. Never retain a capture buffer.
+    private func flushTrace() {
+        guard !trace.isEmpty else { return }
+        Diagnostics.record("frame-trace", ["display_id": id, "width": width, "height": height,
+            "first_frame": frames + 1 - trace.count, "anchor": Self.timestamp(),
+            "unix": Date().timeIntervalSince1970, "samples": trace])
+        trace = []
     }
 
     /// Aggregate at most once per five seconds per stream (plus its final partial
@@ -157,9 +184,11 @@ final class SessionFeed: NSObject, SCStreamOutput, SCStreamDelegate {
     private func reportTiming(at now: Double, finishing: Bool = false) {
         guard timingStarted > 0, now > timingStarted,
               finishing || now - timingStarted >= 5 else { return }
+        if Diagnostics.traceFrames { flushTrace() }
         if timing.completeFrames > 0 || timing.idleCallbacks > 0 {
             let duration = now - timingStarted
             Diagnostics.record("capture-timing", ["display_id": id, "configured_hz": refreshRate.rawValue,
+                "width": width, "height": height,
                 "interval_seconds": duration, "complete_frames": timing.completeFrames,
                 "idle_callbacks": timing.idleCallbacks,
                 "complete_frames_per_second": Double(timing.completeFrames) / duration,
@@ -183,6 +212,8 @@ final class SessionFeed: NSObject, SCStreamOutput, SCStreamDelegate {
         guard !failed else { return }
         failed = true; accepting = false
         firstFrame.finish(.failure(error))
+        Diagnostics.record("capture-feed-failed", ["display_id": id, "width": width,
+            "reason": error.localizedDescription])
         RendererTrace.logger.error("Capture failed for source \(self.id) at width \(self.width)")
         onFailure?()
     }

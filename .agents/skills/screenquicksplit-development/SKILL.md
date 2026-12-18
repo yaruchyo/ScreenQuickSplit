@@ -13,6 +13,7 @@ Run from repository root; inspect the relevant script for options and side effec
 | One tooling suite | `uv run python -B -m pytest -q tests/tooling/<file>` |
 | Lint | `uv run ruff check tools tests/tooling .agents/skills/*/scripts` |
 | Signed release build | `python3 -B tools/build.py` ([builder](../../../tools/build.py)) |
+| Passive performance trace | `python3 -B tools/performance_trace.py --help` ([optional frame timings](../../../tools/performance_trace.py)); confirm recorded content after topology changes, not just OBS frame counts. |
 | Preview DMG / release identity | [packager](../../../tools/package_dmg.py), [metadata](../../../tools/release_metadata.py), [release guide](../../../docs/releasing.md) |
 | Authorized installation | `python3 -B tools/install.py` ([installer](../../../tools/install.py)) |
 | Signing configuration | [signing.py](../../../tools/signing.py), [setup_signing.py](../../../tools/setup_signing.py) |

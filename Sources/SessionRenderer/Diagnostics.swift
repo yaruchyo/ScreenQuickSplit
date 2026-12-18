@@ -3,6 +3,7 @@ import Foundation
 /// Local bounded diagnostics: stages, application names, geometry, timings and AX error metadata.
 /// Never stores window titles, captured pixels, keystrokes or document contents.
 enum Diagnostics {
+    static let traceFrames = ProcessInfo.processInfo.environment["SQS_TRACE_FRAMES"] == "1"
     static let directory = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/ScreenQuickSplit")
     private static let queue = DispatchQueue(label: "local.screenquicksplit.diagnostics", qos: .utility)
