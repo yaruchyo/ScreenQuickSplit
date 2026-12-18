@@ -11,4 +11,5 @@ for change history. Inspect current source and runtime evidence for status.
 
 - Feature or refactor: [architecture](../screenquicksplit-architecture/SKILL.md).
 - Build, test or install: [development](../screenquicksplit-development/SKILL.md).
+- Design a trial, compare benchmarks or preserve findings: [experiments](../screenquicksplit-experiments/SKILL.md).
 - Capture, displays or permissions: [macOS](../screenquicksplit-macos/SKILL.md).

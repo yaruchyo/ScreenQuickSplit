@@ -137,6 +137,44 @@ def test_non_merge_events_cannot_release(repository, change):
     assert not git(root, "status", "--porcelain")
 
 
+def push_event(sha):
+    return {"ref": "refs/heads/main", "after": sha, "deleted": False,
+            "repository": {"full_name": "owner/project"}}
+
+
+def test_push_releases_only_exact_merge_across_pages(repository, monkeypatch):
+    pr = event(repository)["pull_request"]
+    pr.pop("merged")
+    pr["merged_at"] = "2026-01-01T00:00:00Z"
+    other = {**pr, "number": 9, "merge_commit_sha": "f" * 40}
+    pages = [[other, {**pr, "merged_at": None}], [pr]]
+    with monkeypatch.context() as api:
+        api.setattr(release, "run", lambda *args: json.dumps(pages))
+        payload = release.merge_event_for_push(push_event(pr["merge_commit_sha"]), "owner/project")
+    plan = prepare(repository, payload)
+    assert (plan["pr"], plan["merge"]) == (2, pr["merge_commit_sha"])
+
+
+def test_direct_push_skips_unrelated_prs_and_rejects_ambiguity(monkeypatch):
+    sha = "a" * 40
+    pr = {"merged_at": "2026-01-01T00:00:00Z", "number": 1, "merge_commit_sha": sha,
+          "base": {"ref": "main", "repo": {"full_name": "owner/project"}}}
+    page = [{**pr, "base": {**pr["base"], "ref": "other"}},
+            {**pr, "base": {"ref": "main", "repo": {"full_name": "other/repo"}}}]
+    monkeypatch.setattr(release, "run", lambda *args: json.dumps([page]))
+    assert release.merge_event_for_push(push_event(sha), "owner/project") is None
+    page.extend([pr, {**pr, "number": 2}])
+    with pytest.raises(ValueError, match="Multiple merged"):
+        release.merge_event_for_push(push_event(sha), "owner/project")
+
+
+@pytest.mark.parametrize("changes", [{"ref": "refs/heads/other"}, {"deleted": True},
+                                     {"after": "invalid"}, {"repository": {}}])
+def test_non_main_push_is_rejected_before_lookup(changes):
+    with pytest.raises(ValueError, match="push"):
+        release.merge_event_for_push({**push_event("a" * 40), **changes}, "owner/project")
+
+
 def test_title_is_data_not_shell(repository):
     root = repository
     plan = prepare(root, event(root, title="fix: $(touch injected); `id`"))

@@ -38,6 +38,25 @@ def commit(message: str, root: Path) -> str:
     return git("rev-parse", "HEAD", root=root)
 
 
+def merge_event_for_push(event: dict, repository: str) -> dict | None:
+    """Resolve the pushed tip, never the latest or an arbitrary associated PR."""
+    sha = event.get("after", "")
+    if (event.get("ref") != "refs/heads/main" or event.get("deleted") is not False
+            or event.get("repository", {}).get("full_name") != repository
+            or not re.fullmatch(r"[0-9a-f]{40}", sha)):
+        raise ValueError("Expected a push to this repository's main branch")
+    pages = json.loads(run("gh", "api", "--paginate", "--slurp",
+                           f"repos/{repository}/commits/{sha}/pulls?per_page=100"))
+    matches = [pr for page in pages for pr in page if pr.get("merged_at")
+               and pr.get("merge_commit_sha") == sha and pr["base"]["ref"] == "main"
+               and pr["base"]["repo"]["full_name"] == repository]
+    if not matches:
+        return None
+    if len(matches) != 1:
+        raise ValueError("Multiple merged pull requests claim the pushed commit")
+    return {"action": "closed", "pull_request": {**matches[0], "merged": True}}
+
+
 def merged_pr(event: dict, repository: str) -> dict:
     pr = event.get("pull_request", {})
     if (event.get("action") != "closed" or pr.get("merged") is not True
@@ -213,8 +232,13 @@ def main() -> None:
     parser.add_argument("--plan", type=Path, default=ROOT / "build/release-plan.json")
     args = parser.parse_args()
     if args.command == "prepare":
-        event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
-        plan = prepare(event, os.environ["GITHUB_REPOSITORY"], args.plan)
+        repository = os.environ["GITHUB_REPOSITORY"]
+        push = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+        event = merge_event_for_push(push, repository)
+        if event is None:
+            print("No merged pull request for this push; skipping release.")
+            return
+        plan = prepare(event, repository, args.plan)
         print(json.dumps(plan, indent=2))
     else:
         publish(json.loads(args.plan.read_text()))
