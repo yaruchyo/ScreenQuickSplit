@@ -62,6 +62,7 @@ public protocol SessionBackend: AnyObject {
     func invalidatePublication()
     func checkOutputOwnership() throws
     func reconcileExternalArrangement() throws -> Bool
+    var needsArrangementPublication: Bool { get }
     func observe() -> SessionObservation
     func prepare() async throws
     /// Read-only planning. Must not alter windows, topology or capture publication.
@@ -83,6 +84,7 @@ public extension SessionBackend {
     var requiresFreshRendererAfterRelease: Bool { false }
     func checkOutputOwnership() throws {}
     func reconcileExternalArrangement() throws -> Bool { true }
+    var needsArrangementPublication: Bool { false }
     func beginObservationDecision() {}
     func endObservationDecision() {}
     var windowWarning: String? { nil }
@@ -194,7 +196,8 @@ public final class SessionController {
             }
         }
         let observed = backend.observe()
-        if phase == .ready, let mode, (!observed.ready(for: mode) || !sameSession(observed)) {
+        if phase == .ready, let mode, (!sameSession(observed) || observed.topology != mode ||
+            (!observed.framesReady && !backend.needsArrangementPublication)) {
             invalidate("Native attachment, source frames, or desktop topology was lost.")
             arrangementRecoveryRequested = backend.restoreNativeOnSwitchFailure
             return backend.observe()
@@ -205,8 +208,30 @@ public final class SessionController {
         return observed
     }
 
+    private func resumeArrangement(_ mode: WorkspaceMode) async {
+        busy = true
+        defer { busy = false }
+        let token = generation
+        stage = "refreshing-arrangement"
+        do {
+            backend.beginPublication()
+            try await backend.publish(mode)
+            try check(token)
+            guard backend.observe().ready(for: mode) else {
+                throw SplitError("No fresh frames after display rearrangement.")
+            }
+            stage = "ready"
+        } catch {
+            guard token == generation else { return }
+            invalidate(error.localizedDescription)
+            arrangementRecoveryRequested = backend.restoreNativeOnSwitchFailure
+        }
+    }
+
     public func maintenance() async {
-        healthCheck()
+        if healthCheck() != nil, !busy, phase == .ready, let mode, backend.needsArrangementPublication {
+            await resumeArrangement(mode)
+        }
         guard !busy, phase == .recoveryRequired,
               arrangementRecoveryRequested || (recoveryRetryPending && now() >= recoveryNotBefore) else { return }
         arrangementRecoveryRequested = false

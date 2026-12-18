@@ -38,7 +38,7 @@ as necessary/sufficient causes. No Apple-confirmed universal Mail cure was estab
 
 ## Colour comparison and retained decision
 
-Keep default capture/carrier colour settings. The November 30 matrix compared an
+Keep default capture/carrier colour spaces. The Split-only layer headroom request addresses host display transitions; the SDR patch measurements below do not establish final physical panel colour with that request. The November 30 matrix compared an
 installed 0.5.2 control with an isolated instrumented copy of source revision
 `20ce99686ad981ee50847c15dee83452071a4c0c`. One signed helper selected all colour variants;
 no geometry fix, profile setter, cache repair or output-provider replacement was

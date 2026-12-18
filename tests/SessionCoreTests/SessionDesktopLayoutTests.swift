@@ -109,6 +109,23 @@ final class SessionDesktopLayoutTests: XCTestCase {
         }
     }
 
+    func testSplitCarrierIsolationAcrossMainDisplayChanges() {
+        let carrier = CGRect(x: -600, y: 1080, width: 400, height: 200)
+        let presentation = CGRect(x: 0, y: 0, width: 2560, height: 1440)
+        let other = CGRect(x: -880, y: -400, width: 880, height: 400)
+        XCTAssertTrue(SessionLayout.isolatesCarrier(carrier, mainHeight: 1440,
+            presentation: presentation, privateDesktop: other))
+        // The same AppKit window now intersects a source above the main display.
+        XCTAssertFalse(SessionLayout.isolatesCarrier(carrier, mainHeight: 982,
+            presentation: presentation, privateDesktop: other))
+        XCTAssertFalse(SessionLayout.isolatesCarrier(carrier, mainHeight: 982,
+            presentation: other, privateDesktop: presentation))
+        XCTAssertFalse(SessionLayout.isolatesCarrier(carrier, mainHeight: 1440,
+            presentation: presentation, privateDesktop: .null))
+        XCTAssertFalse(SessionLayout.isolatesCarrier(carrier, mainHeight: 0,
+            presentation: presentation, privateDesktop: other))
+    }
+
     func testCarrierCornersAndDisconnectedLayoutRefusal() throws {
         let size = CGSize(width: 1512, height: 982)
         let targetSize = CGSize(width: 3440, height: 1440)

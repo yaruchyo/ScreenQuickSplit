@@ -5,7 +5,7 @@
         try tests.testSetupNeedsExplicitIntentAndRuntimeRoleBeforeActivation()
         try tests.testUnknownRoleAndActiveSessionBlockSetupMutations()
         try tests.testSetupCancellationAndTimeoutRemainVisibleAndQuitWaits()
-        try tests.testColdOnPreparesThenSplitsAndWarmOffUsesFull()
+        try tests.testTurningOffReleasesAndNextActivationPreparesAgain()
         try tests.testUnverifiedPrepareDoesNotContinueToSplit()
         try tests.testCleanRollbackFaultAllowsExplicitRetryAfterStatus()
         try tests.testPermissionDrivenExitAllowsOneIdleStatusRestart()

@@ -24,6 +24,9 @@ description: "Navigate ScreenQuickSplit display binding, capture, Accessibility,
   selection checks; verify the actual signed helper's attribution after a rename.
 - Keep the private-provider build/ABI guards. Output-only displays can disappear
   from ordinary enumeration; absence alone does not prove unplug or cleanup.
+- During Arrange, macOS can temporarily move the carrier over a source. Hide and
+  revoke publication, then reanchor after the layout settles and require fresh
+  frames. Keep destination removal and loss of ownership authoritative throughout.
 - Virtual monitor identities must be stable across launches; macOS retains their
   ColorSync profiles. Use session generations for ownership, not random monitor IDs.
 - Recreating both stable virtual identities can replay the physical target's saved
