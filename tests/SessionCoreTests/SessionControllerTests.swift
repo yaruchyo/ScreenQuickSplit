@@ -21,6 +21,13 @@ final class FakeSessionBackend: SessionBackend {
     var clock = 10.0
     var inputFinished = 0
     var arrangementSettling = false
+    var needsArrangementPublication = false
+    func pauseForArrangement() {
+        invalidatePublication()
+        observation.framesReady = false
+        needsArrangementPublication = true
+        arrangementSettling = true
+    }
     var arrangementFailure = false
     var reconcileCalls = 0
     var outputLost = false
@@ -82,6 +89,7 @@ final class FakeSessionBackend: SessionBackend {
         let lease = try XCTUnwrap(gate.lease)
         if pausePublish { await withCheckedContinuation { publishing = $0 } }
         try gate.require(lease)
+        needsArrangementPublication = false
         visible = true; observation.framesReady = !stalePublish
     }
     func release() async throws {
@@ -321,6 +329,66 @@ final class SessionControllerTests: XCTestCase {
         await controller.maintenance()
         XCTAssertEqual(controller.phase, .idle)
         XCTAssertTrue(controller.fault?.contains("Native desktops were restored") == true)
+    }
+
+    func testExternalMoveWaitsForStableLayoutThenPublishesFreshFrames() async throws {
+        let backend = FakeSessionBackend()
+        let controller = SessionController(backend: backend)
+        try await controller.prepare()
+        try await controller.switchMode(.split)
+        let oldLease = try XCTUnwrap(backend.gate.lease)
+        backend.calls.removeAll()
+        backend.pauseForArrangement()
+        await controller.maintenance()
+        XCTAssertFalse(controller.ready)
+        XCTAssertFalse(backend.visible)
+        XCTAssertTrue(backend.calls.isEmpty)
+        backend.arrangementSettling = false
+        await controller.maintenance()
+        await controller.maintenance()
+        XCTAssertEqual(backend.calls, ["publish"])
+        XCTAssertFalse(backend.gate.permits(oldLease))
+        XCTAssertTrue(controller.ready)
+        XCTAssertTrue(backend.visible)
+        XCTAssertEqual(controller.mode, .split)
+    }
+
+    func testArrangementRejectsMissingFramesOrReplacedSource() async throws {
+        for replaced in [false, true] {
+            let backend = FakeSessionBackend(); backend.restoreNativeOnSwitchFailure = true
+            let controller = SessionController(backend: backend)
+            try await controller.prepare()
+            try await controller.switchMode(.split)
+            backend.calls.removeAll()
+            backend.pauseForArrangement()
+            backend.arrangementSettling = false
+            if replaced { backend.observation.displayIDs = [40, 42] }
+            else { backend.stalePublish = true }
+            await controller.maintenance()
+            XCTAssertEqual(backend.calls, replaced ? ["release"] : ["publish", "release"])
+            XCTAssertFalse(backend.visible)
+            XCTAssertEqual(controller.phase, .idle)
+        }
+    }
+
+    func testRemovalDuringArrangementCannotReopenOutput() async throws {
+        let backend = FakeSessionBackend(); backend.restoreNativeOnSwitchFailure = true
+        let controller = SessionController(backend: backend)
+        try await controller.prepare()
+        try await controller.switchMode(.split)
+        backend.pauseForArrangement()
+        backend.arrangementSettling = false
+        backend.pausePublish = true
+        let refresh = Task { await controller.maintenance() }
+        while backend.publishing == nil { await Task.yield() }
+        XCTAssertTrue(controller.busy)
+        XCTAssertFalse(controller.ready)
+        controller.destinationRemoved()
+        backend.publishing?.resume()
+        await refresh.value
+        XCTAssertFalse(backend.visible)
+        XCTAssertEqual(controller.endReason, .displayDisconnected)
+        XCTAssertEqual(controller.phase, .idle)
     }
 
     func testControlCenterHandoffOutranksArrangementAndRequiresFreshRenderer() async throws {

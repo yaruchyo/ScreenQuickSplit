@@ -61,7 +61,7 @@ The 74/26 preset uses the exact ratio **32/43**. On the Dell's 3440 × 1440 desk
 | **Full** | MacBook and full-width Presentation | One workspace filling the monitor |
 | **Released** | Ordinary physical displays | Normal extended desktop |
 
-Turning Presentation mode off keeps the session ready for another split. **Release native session** ends it and returns to ordinary display operation.
+Turning Presentation mode off releases capture and restores the native monitor. The menu bar app stays open. The next activation prepares a new session. Stop sharing and recording before switching; verify the selected source again afterwards.
 
 ## Comparison
 
@@ -120,7 +120,7 @@ flowchart TB
 
 ### Session behavior
 
-In Full mode, Presentation expands to the full output width and Private becomes a **mirrored follower**, not an additional usable desktop. Private-workspace windows temporarily move to the MacBook and can be restored when returning to Split.
+Full is an internal preparation state: Presentation fills the output and Private is a mirrored follower. Turning Presentation mode off ends the session; Presentation windows return to the monitor and Private windows move to the MacBook. Move them back manually if needed in the next session.
 
 The app keeps preview intent, in-flight requests, and confirmed state separate. A requested layout is not treated as applied until the helper confirms it. Output publication is gated during transitions and failures; uncertain cleanup retains the resources needed to retry.
 
@@ -217,7 +217,7 @@ the app; see [maintenance notes](docs/installation.md#source-based-maintenance).
 | Choose a preset or drag the divider | Previews/saves the next split, or applies it when Split is active |
 | Turn **Presentation mode on** | Prepares the session if needed, then enters Split |
 | Share **Screen Quick Split Presentation** | Selects the presentation workspace in a meeting app that supports display sharing |
-| Turn **Presentation mode off** | Returns to Full while retaining the session |
+| Turn **Presentation mode off** | Releases the virtual desktops and restores the native monitor |
 | Choose **Release native session** | Restores ordinary display operation |
 
 The application starts idle. After reconnecting the monitor, activate Presentation mode explicitly. Existing target-display windows initially move into Presentation, leaving Private available for supporting material.

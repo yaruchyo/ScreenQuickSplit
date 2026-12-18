@@ -39,6 +39,21 @@ public struct SessionLayout {
             ? layout : SessionLayout(side: .left, offset: 0)
     }
 
+    /// Compare the AppKit carrier against both Quartz source bounds using one
+    /// main-display height. Missing geometry must never count as separation.
+    public static func isolatesCarrier(_ frame: CGRect, mainHeight: CGFloat,
+                                       presentation: CGRect, privateDesktop: CGRect) -> Bool {
+        func valid(_ rect: CGRect) -> Bool {
+            !rect.isInfinite && rect.width > 0 && rect.height > 0 && rect.minX.isFinite &&
+                rect.minY.isFinite && rect.maxX.isFinite && rect.maxY.isFinite
+        }
+        guard mainHeight.isFinite, mainHeight > 0, valid(frame),
+              valid(presentation), valid(privateDesktop) else { return false }
+        let carrier = CGRect(x: frame.minX, y: mainHeight - frame.maxY,
+                             width: frame.width, height: frame.height)
+        return valid(carrier) && !carrier.intersects(presentation) && !carrier.intersects(privateDesktop)
+    }
+
     /// An 8-point corner intersection keeps the native stream live. Every candidate
     /// must remain outside usable MacBook space AND all independently shared sources.
     public static func carrierFrame(screen: CGRect, visible: CGRect, size: CGSize,

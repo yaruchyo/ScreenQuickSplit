@@ -266,9 +266,8 @@ final class SessionStore {
             if state.ready { enqueue(.mode(.split, selected)) }
             else { preparation = selected; enqueue(.enable(selected)) }
         } else {
-            guard state.ready else { return }
-            timingStart = clock.now; timingTarget = .full; requestToReplyMS = nil
-            enqueue(.mode(.full, selected))
+            guard state.presentationEnabled else { return }
+            release()
         }
     }
 

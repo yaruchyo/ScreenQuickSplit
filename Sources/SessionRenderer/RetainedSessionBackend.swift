@@ -42,6 +42,7 @@ final class RetainedSessionBackend: SessionBackend {
     private(set) var layout = SessionLayout(side: .left, offset: 0)
     private var laptopOrigin: CGPoint?
     private var arrangements = SessionLayoutMemory()
+    private(set) var needsArrangementPublication = false
     private var arrangementCandidate: SessionDesktopLayout?
     private var arrangementCandidateSince = 0.0
     private var arrangementChangeBegan: Double?
@@ -95,13 +96,18 @@ final class RetainedSessionBackend: SessionBackend {
 
     func beginPublication() { publication.open() }
     func invalidatePublication() {
+        needsArrangementPublication = false
+        publishedMode = nil
+        publishedGeometry = nil
+        hidePublication()
+    }
+
+    private func hidePublication() {
         publication.invalidate()
         // Hide synchronously before any suspension can admit another callback.
         composite?.layer?.isHidden = true
         CATransaction.flush()
         for feed in feeds + pendingFeeds + retiringFeeds { feed.invalidate() }
-        publishedMode = nil
-        publishedGeometry = nil
         clearObservationDecision()
     }
 
@@ -121,8 +127,21 @@ final class RetainedSessionBackend: SessionBackend {
         }
     }
 
+    // macOS can move the carrier over a source during a display transaction.
+    // Revoke the old frames immediately, but retain the expected layout and
+    // attachment until the bounded arrangement check can reanchor the carrier.
+    func pauseForArrangement() {
+        guard publishedMode == .split, !needsArrangementPublication else { return }
+        needsArrangementPublication = true
+        hidePublication()
+        arrangementChangeBegan = ProcessInfo.processInfo.systemUptime
+        arrangementCandidate = nil
+        Diagnostics.record("arrangement-paused")
+    }
+
     func screenParametersChanged() {
         lastScreenNotification = ProcessInfo.processInfo.systemUptime
+        if publishedMode == .split && !carrierClearOfSources() { pauseForArrangement() }
     }
 
     @discardableResult
@@ -145,7 +164,7 @@ final class RetainedSessionBackend: SessionBackend {
               let old = arrangements.current else { return true }
         let now = ProcessInfo.processInfo.systemUptime
         let next = currentLayout()
-        let changed = next != old || carrier.frame != carrierFrame
+        let changed = needsArrangementPublication || next != old || carrier.frame != carrierFrame
         if !changed { arrangementChangeBegan = nil; arrangementCandidate = nil; return true }
         if arrangementChangeBegan == nil { arrangementChangeBegan = now }
         guard now - (arrangementChangeBegan ?? now) < 3 else {
@@ -193,6 +212,14 @@ final class RetainedSessionBackend: SessionBackend {
         return records
     }
 
+    // Resource ownership is local state. Checking it for setup must not trigger
+    // a second WindowServer observation before building a status reply.
+    var hasResources: Bool {
+        attachment.cleanupPending || !desktops.isEmpty || !retiringDisplayIDs.isEmpty ||
+            !pendingFeeds.isEmpty || !retiringFeeds.isEmpty || !feeds.isEmpty ||
+            carrier != nil || original != nil
+    }
+
     func observe() -> SessionObservation {
         if decisionDepth > 0, let decisionObservation { return decisionObservation }
         let attached = carrier.map { window in
@@ -202,11 +229,9 @@ final class RetainedSessionBackend: SessionBackend {
         } ?? false
         let topology = currentLayout()?.mode
         let result = SessionObservation(attached: attached, topology: topology,
-            framesReady: topology != nil && publishedMode == topology && publishedGeometry == resolved &&
+            framesReady: !needsArrangementPublication && topology != nil && publishedMode == topology && publishedGeometry == resolved &&
                 feeds.count == (topology == .split ? 2 : 1) && feeds.allSatisfy { $0.frames > 0 && !$0.failed },
-            resources: attachment.cleanupPending || !desktops.isEmpty || !retiringDisplayIDs.isEmpty ||
-                !pendingFeeds.isEmpty || !retiringFeeds.isEmpty || !feeds.isEmpty ||
-                carrier != nil || original != nil,
+            resources: hasResources,
             carrierID: carrier.map { UInt32($0.windowNumber) }, displayIDs: desktops.map { $0.id }, geometry: resolved)
         if decisionDepth > 0 { decisionObservation = result }
         return result
@@ -545,6 +570,14 @@ final class RetainedSessionBackend: SessionBackend {
          "layout_offset": layout.offset]
     }
 
+    // Check both sources against a single main-display origin before publication.
+    private func carrierClearOfSources() -> Bool {
+        guard let carrier, carrier.windowNumber == carrierNumber, desktops.count == 2 else { return false }
+        return SessionLayout.isolatesCarrier(carrier.frame,
+            mainHeight: CGDisplayBounds(CGMainDisplayID()).height,
+            presentation: CGDisplayBounds(desktops[0].id), privateDesktop: CGDisplayBounds(desktops[1].id))
+    }
+
     func publish(_ mode: WorkspaceMode) async throws {
         guard let carrier, let composite, let resolved, desktops.count == 2 else {
             throw SplitError("Missing retained carrier.")
@@ -566,6 +599,24 @@ final class RetainedSessionBackend: SessionBackend {
                                 refreshRate: refreshRate, publication: publication, lease: lease)] +
             (mode == .split ? [SessionFeed(id: desktops[1].id, width: prw, height: th,
                                           refreshRate: refreshRate, publication: publication, lease: lease)] : [])
+        if mode == .split {
+            guard carrierClearOfSources() else { throw SplitError("Carrier overlaps a split source.") }
+            for feed in next {
+                feed.carrierIsClear = { [weak self] in self?.carrierClearOfSources() == true }
+            }
+            // Dock reveal can ramp the built-in host from 1.0 to 1.2 for two seconds.
+            // Keep that headroom on the Split layers only. Capture stays SDR.
+            let headroom: CGFloat = 1.2
+            if #available(macOS 26, *), let laptop, let host = carrier.screen,
+               (host.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == laptop,
+               host.maximumPotentialExtendedDynamicRangeColorComponentValue >= headroom {
+                for feed in next {
+                    feed.layer.preferredDynamicRange = .high
+                    feed.layer.contentsHeadroom = headroom
+                }
+                Diagnostics.record("split-carrier-headroom", ["host": laptop, "headroom": headroom])
+            }
+        }
         pendingFeeds = next
         do {
             try await withThrowingTaskGroup(of: Void.self) { group in
@@ -576,7 +627,8 @@ final class RetainedSessionBackend: SessionBackend {
             }
             try publication.require(lease)
             try ensureAttachment()
-            guard next.allSatisfy({ $0.frames > 0 && $0.lastFrame >= since && !$0.failed }) else {
+            guard mode != .split || carrierClearOfSources(),
+                  next.allSatisfy({ $0.frames > 0 && $0.lastFrame >= since && !$0.failed }) else {
                 throw SplitError("No fresh complete composition after placement.")
             }
         } catch {
@@ -599,7 +651,12 @@ final class RetainedSessionBackend: SessionBackend {
         CATransaction.commit()
         CATransaction.flush()
         feeds = next; pendingFeeds = []; publishedMode = mode; publishedGeometry = resolved
+        if needsArrangementPublication {
+            needsArrangementPublication = false
+            Diagnostics.record("arrangement-resumed", diagnostic())
+        }
         for feed in next {
+            if mode == .split { feed.onIsolationLoss = { [weak self] in self?.pauseForArrangement() } }
             feed.onFailure = { [weak self] in
                 guard let self, self.publication.permits(lease) else { return }
                 self.invalidatePublication()

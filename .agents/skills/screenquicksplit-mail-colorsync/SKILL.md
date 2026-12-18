@@ -23,7 +23,7 @@ list and ignored build artifacts. Source defines the current implementation.
 - Retain explicit D65/sRGB descriptor chromaticities, the dedicated serial event
   queue, and cold-start topology normalization. The combined original fix worked
   on build `26B131`; its individual contributions were not experimentally isolated.
-- Keep default capture and carrier colour settings. On the tested SDR/BGRA8 path,
+- Keep default colour spaces. Split requests bounded headroom on its layers on capable built-in hosts to avoid brightness ramps during Dock reveal. This is separate from SDR capture and ICC profile selection. On the tested SDR/BGRA8 path,
   CVPixelBuffer and IOSurface carried matching ICCs and default capture matched
   known patches. Explicit sRGB introduced small rounding differences without a
   demonstrated improvement. An unnamed ICC colour space is not an untagged buffer.

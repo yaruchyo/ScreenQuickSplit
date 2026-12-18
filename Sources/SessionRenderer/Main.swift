@@ -4,6 +4,14 @@ import OutputBridge
 import ScreenQuickSplitProtocol
 
 private let sessionDisplayChanged: CGDisplayReconfigurationCallBack = { display, flags, context in
+    if flags.contains(.beginConfigurationFlag), let context {
+        let delegate = Unmanaged<SessionDelegate>.fromOpaque(context).takeUnretainedValue()
+        Task { @MainActor in
+            if delegate.controller.phase == .ready && !delegate.controller.busy {
+                delegate.backend.pauseForArrangement()
+            }
+        }
+    }
     // Output-only desktops also disappear from enumeration. Accept removal only
     // when the callback's up-to-date CG state invalidates the endpoint itself.
     guard flags.contains(.removeFlag), CGDisplayVendorNumber(display) == 0,
@@ -25,15 +33,20 @@ final class SessionDelegate: NSObject, NSApplicationDelegate {
     var screenObserver: NSObjectProtocol?
     var maintenanceRunning = false
     private var closingTransport = false
-    private var healthInterval: TimeInterval?
     private let displaySetup = DisplayRoleSetup()
     private var setupBusy = false
     private var setupStatus: DisplaySetupStatus?
 
     private func scheduleHealth() {
-        let interval: TimeInterval = controller.phase == .idle ? 5 : 0.25
-        guard interval != healthInterval else { return }
-        health?.invalidate(); healthInterval = interval
+        // Every command re-evaluates scheduling on completion. An idle session
+        // has neither an attachment to monitor nor cleanup to retry.
+        if controller.phase == .idle {
+            health?.invalidate()
+            health = nil
+            return
+        }
+        guard health == nil else { return }
+        let interval: TimeInterval = 0.25
         health = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self, !self.maintenanceRunning, !self.setupBusy else { return }
@@ -44,7 +57,7 @@ final class SessionDelegate: NSObject, NSApplicationDelegate {
                 await self.controller.maintenance()
             }
         }
-        health?.tolerance = interval == 5 ? 0.5 : 0.025
+        health?.tolerance = 0.025
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -170,7 +183,7 @@ final class SessionDelegate: NSObject, NSApplicationDelegate {
             switch command {
             case "status": break
             case "configure-display", "restore-display":
-                guard !controller.busy, !backend.observe().resources, !maintenanceRunning else {
+                guard !controller.busy, !backend.hasResources, !maintenanceRunning else {
                     throw SplitError("Release the session before changing persistent display setup.")
                 }
                 if request.command == .configureDisplay {
@@ -192,7 +205,7 @@ final class SessionDelegate: NSObject, NSApplicationDelegate {
                 _ = CGRequestScreenCaptureAccess()
             case "prepare":
                 guard !controller.busy else { throw SplitError("Session is busy.") }
-                if !backend.observe().resources {
+                if !backend.hasResources {
                     backend.target = request.displayID
                     if let split = request.split { backend.splitConfig = split }
                 }
@@ -208,7 +221,7 @@ final class SessionDelegate: NSObject, NSApplicationDelegate {
         catch let failure { error = failure.localizedDescription }
         // Setup receipts are independent of active-session health. Refresh them
         // only on idle status or after setup attempts (including failures).
-        if !setupBusy, !controller.busy, !backend.observe().resources,
+        if !setupBusy, !controller.busy, !backend.hasResources,
            [.status, .configureDisplay, .restoreDisplay].contains(request.command) {
             setupStatus = await displaySetup.inspect()
         }
@@ -253,7 +266,9 @@ final class SessionDelegate: NSObject, NSApplicationDelegate {
             result["resolved"] = ["total_width": resolved.totalWidth, "total_height": resolved.totalHeight,
                                    "presentation_width": resolved.presentationWidth, "private_width": resolved.privateWidth]
         }
-        result["diagnostic"] = backend.diagnostic()
+        if request.command != .status || controller.fault != nil || Diagnostics.traceFrames {
+            result["diagnostic"] = backend.diagnostic()
+        }
         result["provider"] = "process-name-output"
         result["provider_preflight"] = provider.preflight
         if !provider.available {

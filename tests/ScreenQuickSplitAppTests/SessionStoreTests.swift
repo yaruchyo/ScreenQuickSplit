@@ -140,7 +140,7 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertFalse(client.commands.contains(.prepare))
     }
 
-    @MainActor func testColdOnPreparesThenSplitsAndWarmOffUsesFull() throws {
+    @MainActor func testTurningOffReleasesAndNextActivationPreparesAgain() throws {
         let (store, client, _, clock) = try setup()
         XCTAssertEqual(client.commands, [.status]); XCTAssertTrue(store.state.canToggle)
         store.setPresentationEnabled(true)
@@ -154,13 +154,18 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertTrue(store.state.presentationEnabled); XCTAssertFalse(store.state.busy)
         XCTAssertEqual(store.state.requestToReplyMS ?? 0, 500, accuracy: 0.01)
         store.setPresentationEnabled(false)
-        XCTAssertEqual(client.commands.last, .full)
+        XCTAssertEqual(client.commands.last, .release)
         XCTAssertTrue(store.state.presentationEnabled, "UI retains observed Split during transition")
-        try client.respond(ready())
+        try client.respond(["renderer_restart_required": true])
+        XCTAssertEqual(client.commands.last, .quit)
+        try client.respond(); client.exit(); try client.respond()
         XCTAssertFalse(store.state.presentationEnabled)
+        XCTAssertFalse(store.state.resourcesRetained)
         store.setPresentationEnabled(true)
+        XCTAssertEqual(client.commands.last, .prepare)
+        try client.respond(ready())
         XCTAssertEqual(client.commands.last, .split)
-        XCTAssertEqual(client.commands.filter { $0 == .prepare }.count, 1)
+        XCTAssertEqual(client.commands.filter { $0 == .prepare }.count, 2)
     }
 
     @MainActor func testDividerDraftNotifiesWithoutSavingOrSendingUntilCommit() throws {
