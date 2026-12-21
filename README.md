@@ -259,7 +259,7 @@ python3 -B tools/package_dmg.py
 
 See [releasing](docs/releasing.md) for version validation, GitHub Actions, and prerelease publication.
 
-See the [product contract](.agents/skills/screenquicksplit-context/references/product.md), [architecture guidance](.agents/skills/screenquicksplit-architecture/SKILL.md), and [open technical decisions](OpenQuestions.md) for implementation context.
+See the [product contract](.agents/skills/screenquicksplit-context/references/product.md), [architecture guidance](.agents/skills/screenquicksplit-architecture/SKILL.md), [major experiments](EXPERIMENTS.md), and [open technical decisions](.agents/open-questions.md) for implementation context.
 
 ## License
 

@@ -1,53 +1,93 @@
 # Experiment method and evidence format
 
+Use the parts relevant to the user's goal. For open-ended work, start with
+[open questions](../../../open-questions.md) and [major findings](../../../../EXPERIMENTS.md).
+Look up unresolved assumptions in source, Apple documentation and working implementations.
+Identify what new evidence would justify revisiting a rejected approach.
+
 ## Before running
 
-- State one falsifiable question. Identify a baseline, one change, the primary
-  metric, the improvement required and what would veto adoption. A control should
-  be able to disprove the hypothesis. Use a hardware-free test first when possible.
-- Check `git status --short`, revision, worktree and earlier decisions. Identify
-  each binary actually running (including the helper) by hash. Save a scoped diff
-  for dirty sources. For settings-only comparisons use the same signed binary.
-- Record the starting state and rollback steps. Obtain authorization for live
-  effects. Use synthetic content, isolated recording scenes and a test meeting.
-  Never interrupt an existing share or recording. Serialize tests that share
-  WindowServer, displays or capture clients. Stop sharing and recording before
-  topology changes; see the [privacy protocol](performance-benchmarks.md#privacy).
+- Define the user-visible goal and how to verify it. For each trial, choose a
+  baseline, one change, a primary metric, a minimum improvement and vetoes.
+  Use a hardware-free test first when possible.
+- Check the revision, worktree and earlier decisions. Identify
+  each running binary (including the helper) by hash. Save a scoped diff for
+  dirty sources. For settings-only comparisons use the same signed binary.
+- Record starting state and rollback steps. Obtain authorization for live effects.
+  Use synthetic content, isolated recording scenes and a test meeting. Never
+  interrupt an existing share or recording. Serialize trials sharing WindowServer,
+  displays or capture clients. Stop sharing and recording before topology changes;
+  see the [privacy protocol](performance-benchmarks.md#privacy).
 
-## Layout for new experiments
+## During the investigation
 
-Use `build/experiments/YYYY-MM-DD-topic/` in the current worktree. Use lowercase
-hyphenated words and append e.g. `-2` on collision. Create the leaf exclusively;
-never reuse or clear an earlier folder. For example, from the repository root:
+Use the [shared runner](../../../../tools/experiments/README.md) where practical.
+Measure the reference, implement one change, verify the installed build, repeat the
+same versioned workload, then compare. Adapt the scenario when the question differs.
+Check legacy paths, assumptions and live effects before reusing scripts. Keep logs, traces, search data, build artifacts and approved recordings
+in their existing output locations. For new runs use an ignored, private
+`build/experiments/YYYY-MM-DD-topic/` directory. Create only what is needed.
+Use distinct run IDs, preserve failures and never overwrite earlier evidence.
+Keep enough raw data to reconstruct run order, settings, units and exclusions.
+Do not create intermediate reports, copy artifacts for reporting or update project
+knowledge. A trial result guides the next step, not a documentation milestone.
 
-```sh
-umask 077
-skill=.agents/skills/screenquicksplit-experiments
-exp=build/experiments/2026-12-18-example
-mkdir -p build/experiments
-mkdir "$exp" && cp "$skill/references/results-template.md" "$exp/RESULTS.md"
-```
+Compare per-run ranges and failures. A `keep` decision needs at least two valid
+runs per variant for `functional` experiments or five per variant for `performance`,
+with all guardrails passing. Reject a hard failure or reproduced regression.
+Missing controls, noisy differences and insufficient observations are inconclusive.
+Never count an interrupted share, crash or missing marker as a smooth run. Restore
+the reference after failed or inconclusive trials. Continue with the next supported
+hypothesis or another independent check if blocked. Verify cleanup, installation
+and display state; disclose unresolved effects promptly.
 
-```text
-build/experiments/2026-12-18-example/
-├── RESULTS.md
-├── manifest.json
-├── baseline/
-├── candidates/
-├── telemetry/
-├── recordings/
-└── scripts/
-```
+`build/` is local to the worktree and not a backup. Before cleanup or worktree
+removal, preserve approved evidence in an access-controlled archive, verify
+checksums and retain its locator and retention policy. Do not upload recordings
+or force-add artifacts. Obtain permission before removal.
 
-Use `baseline/` and `candidates/` for exact configurations, `scripts/` for the
-harness and analysis, `telemetry/` for logs and receipts, and `recordings/` for
-approved media. Create these as needed. Put the run ID in every evidence path.
-Store numeric summaries in JSON, events in timestamped JSONL, tables in CSV with
-units. Keep raw data immutable. For the passive tracer, retain its original output
-and copy the relevant summary or trace into the run folder; record the source.
+## Approved reporting
 
-Write `manifest.json` alongside `RESULTS.md`. Example of an **inconclusive**
-comparison (illustrative values, supply real identities and evidence):
+Only after the overall goal is verified, ask once in chat whether to save the
+findings. Wait for explicit approval. Apply only the approved items below:
+
+- **Experiment report:** use the [template](results-template.md) for `RESULTS.md`
+  and prepare `manifest.json` alongside it. Include successful, rejected and
+  inconclusive comparisons as relevant. Keep one investigation folder across ideas;
+  compare each named candidate separately to the common baseline. Copy each
+  receipt's `arm` into the run entry. For `keep`, set `selected_candidate` to
+  the winning arm; only that arm counts toward its minimum. List
+  attempts in order with distinct, nonempty, relative evidence files. Preserve
+  originals and identify the source of any copies. Invalid attempts need reasons;
+  a valid measurement of a regression remains valid. Run the
+  [validator](../scripts/validate_experiment.py) with `python3 -B` and the folder
+  path. It checks structure and evidence paths, not measurement quality.
+- **Overview or index:** link approved reports once by topic in the local
+  `build/experiments/INDEX.md`. Keep `README.md` focused on verified changes,
+  limitations and next steps. Check relative links.
+- **Project knowledge:** summarize only major adopted, rejected or exhausted
+  investigations in [EXPERIMENTS.md](../../../../EXPERIMENTS.md). Include the dated ID,
+  outcome, reason to revisit and a relevant skill or question. Use
+  [open questions](../../../open-questions.md) for unresolved decisions, not a
+  test backlog. Cite stable question and experiment IDs; keep identifying data
+  and raw evidence out of Git.
+
+### Open question lifecycle
+
+With approval, update the [question list](../../../open-questions.md). Keep each
+ID for the same question permanently. Completing a trial alone does not resolve it.
+
+- **Still open:** Update the row with the finding, dated experiment ID and next
+  hypothesis. Preserve earlier evidence. A rejected approach or inconclusive
+  result leaves the question open unless it settles the underlying decision.
+- **Resolved:** Record the ID, date, decision, rationale, evidence and reopening
+  criteria in [EXPERIMENTS.md](../../../../EXPERIMENTS.md). Move the row to
+  **Retired decisions** as a short link to that record, even if the decision is
+  to keep the current implementation.
+- **Reopened:** If new evidence contradicts the decision, move the same ID back
+  to the active table. Link the prior decision and cite what changed.
+
+### Example manifest for an approved report
 
 ```json
 {
@@ -62,48 +102,3 @@ comparison (illustrative values, supply real identities and evidence):
   ]
 }
 ```
-
-List attempts in execution order. Use one candidate per comparison. A run ID is
-unique. Each `evidence` names a distinct, nonempty, local file relative to this
-folder; it can be a receipt indexing additional artifacts. Use a descriptive
-`build` for a native or hardware-free control. Invalid attempts need a reason
-and evidence too. A valid run that demonstrates a regression is **valid**.
-
-## Decide and preserve
-
-- Compare per-run results, include ranges and failures. A `keep` decision needs
-  at least two valid runs per variant for `functional` experiments, five per
-  variant for `performance`. Keep only improvements passing all guardrails. Reject a reproduced regression or a hard
-  failure immediately. Mark missing controls, noisy differences or insufficient
-  observations inconclusive. Repeat with a new run ID. For a single diagnostic
-  observation without a comparison, use `inconclusive` for adoption and explain
-  the observation. Never count a crash, interrupted share or missing marker as
-  a smooth run. Restore the reference if the candidate fails or is inconclusive.
-- Fill all five report sections. The [validator](../scripts/validate_experiment.py)
-  checks structure and evidence, **not** measurement quality, authorization or
-  statistical significance. Verify cleanup, installation and actual display state
-  separately. Record any unresolved effects before handing back control.
-- `build/` is ignored, local to each worktree and not a backup. Before cleanup or
-  worktree removal, preserve approved evidence in an access-controlled archive,
-  verify the copy against checksums and record its locator and retention policy.
-  Do not upload recordings or force-add artifacts. Follow the owner's retention
-  requirements; obtain permission before removal. Preserve earlier layouts as-is.
-- Put durable conclusions, decision criteria and reasons to revisit in the
-  [decision reference](investigation-decisions.md) or the owning skill's reference.
-  Use a local experiment ID as provenance, not a required link. Keep identifying
-  data out of Git. Follow [Open Questions](../../../../OpenQuestions.md) only
-  for unresolved release compromises.
-
-## Maintain the local overview and catalogue
-
-After validating a group, list its `RESULTS.md` once under the relevant topic in
-`build/experiments/INDEX.md`, including rejected and inconclusive comparisons.
-After a significant investigation, update `build/experiments/README.md` with the
-question, setup, measured change, decision, limitations and next test. Link the
-supporting reports and representative synthetic recordings. Distinguish historical
-observations from current acceptance criteria. Keep both pages linked to each other.
-
-Create these ignored pages if absent, using only evidence available in this
-checkout. Check relative links and compare the index against the local experiment
-manifests. Leave raw traces and archived originals intact. In Git, reference local
-runs by ID only; keep the lasting rationale in the decision reference.

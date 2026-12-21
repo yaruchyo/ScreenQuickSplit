@@ -11,7 +11,7 @@ from pathlib import Path
 
 def main():
     root = Path(__file__).resolve().parents[2]
-    scratch = root / "build/core-tests"
+    scratch = root / "build/tests/core"
     scratch.mkdir(parents=True, exist_ok=True)
     subprocess.run([
         "xcrun", "swift", "build", "--build-system", "native", "--scratch-path", str(scratch),

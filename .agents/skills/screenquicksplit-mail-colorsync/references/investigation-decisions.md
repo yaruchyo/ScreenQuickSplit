@@ -218,17 +218,18 @@ evidence rather than claiming an absent file was inspected.
   `<private-display-uuid>`. Discover current UUIDs; these are not portable constants.
 - Historical tools: `build/repair_colorsync_profiles.py`, `build/unregister_obsolete_profiles.m`,
   `build/inspect_colorsync.py`, `build/trace_session_051.py` (also used for 0.5.2).
-- Comparison root: `build/experiments/production-evaluation-20261130/`:
+- Comparison root: `build/experiments/2026-11-30-production-evaluation/telemetry/legacy/`:
   `RESULTS.md`, `EVIDENCE.json`, `coordinator/{concise-results,color-comparison,metadata-comparison}.json`,
   `fixture/verification/virtual-icc-reference.json`, `color/INDEPENDENT-REVIEW.md`,
   `runner/reanalysis-five-runs.md`, `ownership/independent-review.md` and test traces.
 - Comparison helper SHA-256: `1d1b3d8c1279103dbca2acddb30a4d53b93f99b1abec46f11b96bbacee885cc4`.
   Source hashes were frozen after build; that is provenance, not independent
   reproducible-build/source-to-binary proof.
-- Direct-window trials: `build/experiments/native-attachment-denial.log`,
-  `native-attachment-results.json`, and `session-audit/` beneath that experiments directory.
+- Direct-window trials: `native-attachment-denial.log` and `native-attachment-results.json`
+  in `build/experiments/2026-11-29-legacy-attachment/telemetry/legacy/`.
+  See also `build/experiments/2026-11-29-session-audit/`.
 - Production receipt: `build/production-053-verification.json`; final trace:
-  `build/experiments/production-evaluation-20261130/runner/production-053-final/`.
+  `runner/production-053-final/` under the comparison root.
 
 ## Primary references and corroboration
 

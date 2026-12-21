@@ -18,7 +18,7 @@ run it.** The app is ad-hoc signed, not notarized or signed with Developer ID.
 ## Check compatibility first
 
 - Apple Silicon MacBook, with its built-in screen active.
-- Reviewed macOS build **26B131** with matching framework binaries.
+- Matching SkyLight and CoreDisplay binaries. Setup checks the frameworks and eight functions rather than the macOS build number. An update that changes these binaries may require a new app version.
 - One unscaled Dell U3425WE at **3440 × 1440**, connected directly over Thunderbolt.
 - PIP/PBP and Screen Partition **off**; ordinary extended desktop before activation.
 

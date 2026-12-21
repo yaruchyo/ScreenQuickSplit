@@ -11,10 +11,10 @@ import csv
 import json
 import os
 import plistlib
+import secrets
 import statistics
 import subprocess
 import sys
-import tempfile
 import time
 from collections import defaultdict
 from datetime import datetime
@@ -30,6 +30,12 @@ WATCH = {
     "Dock",
     "replayd",
     "kernel_task",
+    "OBS",
+    "zoom.us",
+    "CptHost",
+    "aomhost",
+    "MSTeams",
+    "Microsoft Teams ModuleHost",
 }
 
 
@@ -51,6 +57,35 @@ def processes(text):
         if name in WATCH:
             result[name] += float(cpu)
     return {name: round(cpu, 2) for name, cpu in result.items()}
+
+
+def process_sample():
+    """Read process CPU and workload identities from the same snapshot."""
+    snapshot = run("ps", "-axo", "pid=,%cpu=,rss=,comm=").decode(errors="replace")
+    rss = defaultdict(int)
+    found = {name: [] for name in ("zoom.us", "OBS", "replayd")}
+    rows = []
+    for line in snapshot.splitlines():
+        fields = line.split(None, 1)
+        if len(fields) != 2 or not fields[0].isdigit():
+            continue
+        pid, row = fields
+        cpu, kib, path = row.split(None, 2)
+        rows.append(f"{cpu} {path}")
+        name = path.rsplit("/", 1)[-1]
+        if name in WATCH:
+            rss[name] += int(kib)
+        if name in found:
+            found[name].append(int(pid))
+    metrics = processes("\n".join(rows))
+    metrics.update({f"{name} RSS MiB": round(kib / 1024, 2) for name, kib in rss.items()})
+    metrics.update(
+        {
+            f"Load average {minutes}m": value
+            for minutes, value in zip((1, 5, 15), os.getloadavg(), strict=True)
+        }
+    )
+    return metrics, {name: sorted(pids) for name, pids in found.items()}
 
 
 class Tail:
@@ -147,8 +182,65 @@ def gpu():
     }
 
 
+class SystemLoad:
+    """Count only fresh noncharging AC readings. IORegistry can cache one for a minute."""
+
+    def __init__(self):
+        self.previous = None
+
+    def sample(self, raw):
+        previous, self.previous = self.previous, None
+        try:
+            device = plistlib.loads(raw)[0]
+            data = device["PowerTelemetryData"]
+            count = data["SystemLoadAccumulatorCount"]
+            total = data["AccumulatedSystemLoad"]
+            if device["ExternalConnected"] is not True or device["IsCharging"] is not False:
+                return {}
+            if data["BatteryPower"] != 0:
+                return {}
+            if any(type(x) is not int or x < 0 for x in (count, total)):
+                return {}
+        except (plistlib.InvalidFileException, IndexError, KeyError, TypeError):
+            return {}
+        # The initial cached interval can predate this workload. Only average
+        # between two observed refreshes within the same uninterrupted AC run.
+        self.previous = count, total, False
+        if previous is None:
+            return {}
+        old_count, old_total, anchored = previous
+        if (count, total) == (old_count, old_total):
+            self.previous = previous
+            return {}
+        if count <= old_count or total <= old_total:
+            return {}
+        watts = (total - old_total) / (count - old_count) / 1000
+        self.previous = count, total, True
+        if not anchored or not 0 < watts < 500:
+            return {}
+        return {"SystemLoad estimate W": round(watts, 3)}
+
+
+def io_samples(text):
+    # The first numeric row is the average since boot, not this workload.
+    first = True
+    for line in text.splitlines():
+        fields = line.split()
+        if len(fields) != 9 or not fields[5].isdigit():
+            continue
+        if first:
+            first = False
+            continue
+        yield {"System CPU %": 100 - int(fields[5]), "disk0 MB/s": float(fields[2])}
+
+
 def start_optional(args, folder, meta):
     children = {}
+    if args.system_load:
+        with (folder / "iostat.txt").open("w") as output:
+            children["iostat"] = subprocess.Popen(
+                ["iostat", "-w", "1", "-c", str(args.duration + 1), "disk0"], stdout=output
+            )
     if args.power:
         cmd = [
             "sudo",
@@ -227,7 +319,8 @@ def report(folder, rows, events, meta):
         ]
     )
     lines.extend(["", "## Optional collectors", str(meta["collectors"])])
-    (folder / "REPORT.md").write_text("\n".join(lines) + "\n")
+    if not meta.get("raw_only"):
+        (folder / "REPORT.md").write_text("\n".join(lines) + "\n")
     (folder / "summary.json").write_text(json.dumps(dict(meta=meta, metrics=summary), indent=2))
 
 
@@ -235,23 +328,53 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--duration", type=int, default=120)
     parser.add_argument("--power", action="store_true", help="use preauthorized powermetrics")
+    parser.add_argument(
+        "--system-load",
+        action="store_true",
+        help="estimate MacBook system watts on noncharging AC between counter updates; "
+        "allow at least 180 seconds for slow sensors",
+    )
     parser.add_argument("--system-trace", action="store_true", help="Instruments system trace")
+    parser.add_argument(
+        "--require-zoom-obs",
+        action="store_true",
+        help="check Zoom, OBS and replayd PIDs; verify media separately",
+    )
+    parser.add_argument("--output", type=Path, help="new folder under build/experiments")
+    parser.add_argument(
+        "--report", action="store_true", help="also write an approved Markdown report"
+    )
     args = parser.parse_args()
     if sys.platform != "darwin" or not 1 <= args.duration <= 3600:
         parser.error("requires macOS and a duration of 1–3600 seconds")
+    required = None
+    if args.require_zoom_obs:
+        _, required = process_sample()
+        missing = [name for name, pids in required.items() if not pids]
+        if missing:
+            parser.error("missing required processes: " + ", ".join(missing))
     os.umask(0o077)
     root = ROOT / "build/experiments"
     root.mkdir(parents=True, exist_ok=True)
-    folder = Path(
-        tempfile.mkdtemp(prefix=datetime.now().strftime("trace-%Y%m%d-%H%M%S-"), dir=root)
-    )
+    if args.output:
+        folder = args.output.resolve()
+        if not folder.is_relative_to(root.resolve()) or folder.exists():
+            parser.error("output must be a new folder under build/experiments")
+        folder.mkdir(parents=True)
+    else:
+        folder = root / (datetime.now().strftime("%Y-%m-%d-trace-") + secrets.token_hex(4))
+        folder.mkdir()
     meta = {
+        "raw_only": not args.report,
         "displays_start": displays(),
         "thermal_start": run("pmset", "-g", "therm").decode(),
         "revision": run("git", "-C", str(ROOT), "rev-parse", "HEAD").decode().strip(),
         "collectors": {},
     }
+    if required:
+        meta["required_pids"] = required
     helper = Tail(HELPER)
+    system_load = SystemLoad()
     rows, events = [], []
     previous = {}
     meta["frame_counts"] = {}
@@ -264,8 +387,14 @@ def main():
         with (folder / "events.jsonl").open("w", buffering=1) as stream:
             while (elapsed := time.monotonic() - start) < args.duration:
                 row = {"elapsed": round(elapsed, 4), "unix": time.time()}
-                row.update(processes(run("ps", "-axo", "%cpu=,comm=").decode(errors="replace")))
+                cpu, current = process_sample()
+                if required and current != required:
+                    meta["invalid_workload"] = {"elapsed": elapsed, "observed": current}
+                    break
+                row.update(cpu)
                 row.update(gpu())
+                if args.system_load:
+                    row.update(system_load.sample(run("ioreg", "-arn", "AppleSmartBattery")))
                 rows.append(row)
                 print(json.dumps({"sample": row}), file=stream)
                 for line in helper.lines():
@@ -295,6 +424,15 @@ def main():
         meta["interrupted"] = True
     finally:
         meta["end"] = time.time()
+        if args.system_load:
+            count = sum("SystemLoad estimate W" in row for row in rows)
+            meta["collectors"]["system_load"] = (
+                f"{count} fresh readings in {len(rows)} polls; AC estimate, not CPU+GPU power"
+            )
+        if required and ("invalid_workload" in meta or meta.get("interrupted")):
+            for child in children.values():
+                if child.poll() is None:
+                    child.terminate()
         for name, p in children.items():
             try:
                 code = p.wait(timeout=10)
@@ -304,8 +442,14 @@ def main():
             except subprocess.TimeoutExpired:
                 p.terminate()
                 meta["collectors"][name] = "timed out"
+        if args.system_load:
+            samples = io_samples((folder / "iostat.txt").read_text())
+            for row, metrics in zip(rows, samples, strict=False):
+                row.update(metrics)
         meta.update(displays_end=displays(), thermal_end=run("pmset", "-g", "therm").decode())
         report(folder, rows, events, meta)
+    if required and ("invalid_workload" in meta or meta.get("interrupted")):
+        raise SystemExit("Invalid trace: interrupted or required process changed; repeat the pair.")
 
 
 if __name__ == "__main__":

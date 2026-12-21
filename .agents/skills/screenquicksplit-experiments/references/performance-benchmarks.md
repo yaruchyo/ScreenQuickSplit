@@ -28,13 +28,16 @@ background jobs. Report any differences in geometry or scaling.
 Report each applicable item or explain why unavailable. Use synchronized monotonic
 and wall-clock anchors. Run `python3 -B tools/performance_trace.py --help` for
 [trace options](../../../../tools/performance_trace.py). The tracer is passive;
-it does not drive a benchmark. Record probe settings and overhead.
+it does not drive a benchmark. Record probe settings and overhead. `--system-load`
+reports an undocumented MacBook load estimate on noncharging AC; check sample
+coverage and keep brightness fixed. Use `--power` for separate CPU/GPU estimates
+when authorized. Neither sensor establishes panel latency or temperature.
 
 | Area | Report per run |
 |---|---|
 | Interaction | p95/p99/max delay in ms, slow count and denominator, blocked ms per sweep, actual pointer deviations and recorded motion. Label AX and pixel thresholds as proxies. |
 | Capture | Width, display ID, complete and idle rates, timestamp coverage, callback gaps and delivery vs layer submission. Missing data is unknown. Idle gaps can be healthy. |
-| Resources | App, helper, WindowServer and Dock CPU (% of one core); system GPU watts, CPU watts when available, energy in joules over matched durations, thermal pressure and warnings. GPU estimates exclude panel power. |
+| Resources | CPU (% of one core), process RSS (MiB), load averages, GPU utilization, CPU/GPU watts when authorized, energy over matched durations and thermal warnings. RSS can include shared memory; GPU watts exclude panel power. |
 | Delivery | Display identity, resolution, cadence, moving markers, missed frames and text quality on each workspace. |
 
 Example targets: ≤10% additional sustained CPU+GPU power versus matched native

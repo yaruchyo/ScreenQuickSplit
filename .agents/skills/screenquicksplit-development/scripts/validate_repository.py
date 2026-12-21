@@ -84,7 +84,13 @@ def validate() -> list[str]:
         if fields.get("name") != name or not fields.get("description"):
             errors.append(f"{name}: frontmatter requires matching name and nonempty description")
 
-    documents = [ROOT / "AGENTS.md", ROOT / "OpenQuestions.md", *sorted(SKILLS.rglob("*.md"))]
+    documents = [
+        ROOT / "AGENTS.md",
+        ROOT / "EXPERIMENTS.md",
+        ROOT / "tools/experiments/README.md",
+        SKILLS.parent / "open-questions.md",
+        *sorted(SKILLS.rglob("*.md")),
+    ]
     for document in documents:
         if not document.is_file():
             errors.append(f"missing document: {document.relative_to(ROOT)}")

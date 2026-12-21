@@ -272,7 +272,7 @@ struct SetupView: View {
                 Section("1. Compatibility") {
                     Label(state.compatible ? "Reviewed output backend available" : "Output backend unavailable",
                           systemImage: state.compatible ? "checkmark.circle.fill" : "exclamationmark.circle")
-                    Text("Requires macOS build 26B131 and a MacBook with its built-in screen active. The verified output is one unscaled Dell U3425WE at 3440 × 1440; keep PIP/PBP and Screen Partition off.")
+                    Text("Compatibility depends on the installed macOS display frameworks. Keep the MacBook’s built-in screen active. The verified output is one unscaled Dell U3425WE at 3440 × 1440; keep PIP/PBP and Screen Partition off.")
                         .font(.caption)
                     MonitorPicker(store: store)
                 }

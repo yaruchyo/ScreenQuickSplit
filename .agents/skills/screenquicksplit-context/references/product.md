@@ -52,7 +52,9 @@ Retained virtual objects and a mirrored Private follower in Full are acceptable;
 an additional hidden usable desktop is not. Native Display Settings controls
 arrangement. Whole-Presentation sharing must exclude Private, including transitions.
 
-Launch idle. Presentation On → Prepare → Split. Off → verified release → idle with native displays. Full remains an internal retained state, not the toggle's Off destination. Release ends in-session placement memory; Private windows move to the laptop.
+Launch idle. Presentation On → Prepare → Split. Off → verified release → idle
+with native displays. Full is an internal retained state. Release ends in-session
+placement memory; Private windows move to the laptop.
 Reconnect leaves ordinary extended displays until an explicit On action.
 Preserve user window placement and per-mode layout; initially move target-display windows to
 Presentation and leave Private empty. Full keeps Private windows recoverable.

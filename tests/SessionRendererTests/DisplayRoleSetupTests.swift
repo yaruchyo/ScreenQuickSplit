@@ -6,7 +6,7 @@ import SessionCore
 final class DisplayRoleSetupTests: XCTestCase {
     private func sandbox(_ body: (URL, URL) throws -> Void) throws {
         let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-            .appendingPathComponent("build/setup-tests/display-setup-test-\(UUID().uuidString)")
+            .appendingPathComponent("build/tests/setup/display-setup-test-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         try body(root.appendingPathComponent("receipt"), root.appendingPathComponent("override.plist"))

@@ -11,7 +11,7 @@ from pathlib import Path
 
 def main() -> None:
     root = Path(__file__).resolve().parents[2]
-    scratch = root / "build/app-agent"
+    scratch = root / "build/tests/app"
 
     def run(*args: str | Path) -> None:
         subprocess.run([str(arg) for arg in args], cwd=root, check=True)

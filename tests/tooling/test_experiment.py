@@ -63,6 +63,30 @@ def test_invalid_attempt_is_preserved_but_not_counted(trial):
     assert check(folder).returncode == 0
 
 
+def test_distinct_candidates_cannot_pool_runs(trial):
+    folder, data = trial
+    data["selected_candidate"] = "pacing"
+    data["runs"][1]["arm"] = "pacing"
+    data["runs"][2]["arm"] = "headroom"
+    (folder / "manifest.json").write_text(json.dumps(data))
+    result = check(folder)
+    assert result.returncode == 1 and "valid pacing" in result.stderr
+    data["runs"][2]["arm"] = "pacing"
+    (folder / "manifest.json").write_text(json.dumps(data))
+    assert check(folder).returncode == 0
+
+
+def test_manifest_cannot_promote_interrupted_receipt(trial):
+    folder, data = trial
+    (folder / "workload.json").write_text("{}")
+    run = data["runs"][1]
+    run["evidence"] = "run.json"
+    (folder / "run.json").write_text(json.dumps(dict(run, arm="candidate", status="invalid")))
+    (folder / "manifest.json").write_text(json.dumps(data))
+    result = check(folder)
+    assert result.returncode == 1 and "runner receipt" in result.stderr
+
+
 def test_performance_needs_more_than_a_screening_block(trial):
     folder, data = trial
     data["kind"] = "performance"

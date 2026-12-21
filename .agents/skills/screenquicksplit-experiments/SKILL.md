@@ -1,17 +1,14 @@
 ---
 name: screenquicksplit-experiments
-description: "Plan or evaluate Screen Quick Split experiments, performance benchmarks and regression evidence."
+description: "Find Screen Quick Split experiments, reusable benchmarks and evidence conventions."
 ---
 
 # Experiments
 
-Read [prior decisions](references/investigation-decisions.md). Define a baseline, one change
-and acceptance criteria using the [methodology](references/methodology.md).
-Obtain explicit authorization for live changes. Serialize display trials.
+Follow the user's question. For context, see [open questions](../../open-questions.md)
+and [major decisions](../../../EXPERIMENTS.md).
 
-- Store runs in `build/experiments/YYYY-MM-DD-topic/` with [RESULTS.md](references/results-template.md) and `manifest.json`. Preserve failures.
-- [Benchmarks](references/performance-benchmarks.md): `python3 -B tools/performance_trace.py --help`.
-- [Validate](scripts/validate_experiment.py): `python3 -B .agents/skills/screenquicksplit-experiments/scripts/validate_experiment.py <folder>`.
-
-[Update the local overview and index](references/methodology.md#maintain-the-local-overview-and-catalogue).
-Keep raw evidence ignored and reusable decisions in Git.
+- Check [native Zoom, OBS, display and tracing tools](../../../tools/experiments/README.md) before requesting manual setup. Desktop-control plugins are optional.
+- Store raw attempts in `build/experiments/YYYY-MM-DD-topic/` with distinct run IDs.
+- Consult [methodology](references/methodology.md) or [benchmarks](references/performance-benchmarks.md) as needed.
+- Live actions need authorization. Save [findings](references/methodology.md#approved-reporting) only with approval.

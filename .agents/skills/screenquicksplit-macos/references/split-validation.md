@@ -33,7 +33,21 @@ exit. The subsequent 0.5.5 refactor passed hardware-free and installed-helper ch
 that release did not repeat the live resize sequence. These checks do not establish
 physical-panel latency, other-monitor compatibility or meeting-app privacy.
 
-Local raw evidence is under `build/experiments/split-editor-regression-20261130/`,
-particularly `RESULTS.md` and `live-20261130T134314/summary.json`. These ignored files
-may be absent from a fresh checkout. Preserve existing evidence and use a new folder
-for follow-up trials; obtain explicit authorization for live display changes.
+Local group: `2026-11-30-split-editor-regression` under `build/experiments/`.
+See `RESULTS.md` and `telemetry/live-20261130T134314/summary.json` when available.
+Use the [experiment workflow](../../screenquicksplit-experiments/SKILL.md) for follow-ups.
+
+## Integration pitfalls
+
+- Recreating both stable identities can replay the Dell's independent-output role.
+  Check extended eligibility before creation. Only the same unremoved, unmirrored,
+  non-presenting endpoint may proceed; the replay alone does not establish binding.
+  Allow for MonitorPanel lag. A false presentation flag during detach is not proof
+  of takeover. Recheck physical evidence across teardown and retries.
+- Re-resolve modes after unmirroring. Keep preset, full, current and requested
+  widths, not every drag position. Check backing pixels separately from points.
+- During Arrange, hide and revoke publication before reanchoring. Require fresh
+  frames after settling; destination removal and loss of ownership take precedence.
+- Classify AX roles before inspecting windows. Keep readable siblings and require
+  fresh AX membership before clearing remembered Private windows. Use reserved
+  screen geometry to identify menu-bar surfaces, not app names or height cutoffs.
