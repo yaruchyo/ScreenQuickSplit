@@ -56,7 +56,7 @@ final class FakeSessionBackend: SessionBackend {
         calls.append(name); clock += 0.1
         if name == failing { throw SplitError("injected \(name) failure") }
     }
-    func prepare() async throws {
+    func prepare(_ initialMode: WorkspaceMode) async throws {
         try step("prepare")
         if pausePrepare {
             observation.resources = prepareHasResources
@@ -64,7 +64,7 @@ final class FakeSessionBackend: SessionBackend {
             await withCheckedContinuation { preparing = $0 }
             try gate.require(lease)
         }
-        observation = SessionObservation(attached: true, topology: .full, framesReady: true,
+        observation = SessionObservation(attached: true, topology: initialMode, framesReady: true,
                                          resources: true, carrierID: 123, displayIDs: [40, 41])
         if failAfterCreatingSources {
             observation.attached = false
@@ -108,6 +108,22 @@ final class SessionControllerTests: XCTestCase {
     private func rejects(_ operation: () async throws -> Void,
                          file: StaticString = #filePath, line: UInt = #line) async {
         do { try await operation(); XCTFail("Expected rejection", file: file, line: line) } catch {}
+    }
+
+    func testPrepareDirectlyIntoSplitAndRelease() async throws {
+        let backend = FakeSessionBackend()
+        let controller = SessionController(backend: backend)
+        try await controller.prepare(.split)
+        XCTAssertTrue(controller.ready)
+        XCTAssertEqual(controller.mode, .split)
+        try await controller.prepare(.split)
+        await rejects { try await controller.prepare(.full) }
+        XCTAssertEqual(controller.mode, .split)
+        XCTAssertTrue(controller.ready)
+        XCTAssertEqual(backend.calls, ["prepare"])
+        try await controller.release()
+        XCTAssertFalse(backend.observation.resources)
+        XCTAssertEqual(controller.phase, .idle)
     }
 
     func testBuildGuardRefusesBeforeAllocating() async {

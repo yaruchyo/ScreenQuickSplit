@@ -69,6 +69,36 @@ def test_candidate_is_local_until_validation_then_retry_reuses_tag(repository):
         plan["candidate"], plan["version"], plan["build"])
 
 
+def test_prebumped_pr_publishes_exact_version_without_double_bump(repository):
+    root = repository
+    initial = metadata(root)
+    git(root, "tag", "-a", f"v{initial['version']}", "-m", "prior release")
+    git(root, "push", "origin", f"v{initial['version']}")
+    bumped = release.next_version(initial["version"], "perf: improve renderer")
+    bumped_build = str(int(initial["build"]) + 1)
+    release.set_version(root, bumped, bumped_build)
+    git(root, "add", "--", *VERSION_FILES)
+    git(root, "commit", "-m", f"perf: prepare {bumped}")
+    git(root, "push", "origin", "main")
+    payload = event(root, number=9, title="perf: improve renderer")
+    plan = prepare(root, payload)
+    assert (plan["version"], plan["build"], plan["tag"]) == (bumped, bumped_build, f"v{bumped}")
+    assert plan["candidate"] == plan["base"]
+    release.reserve(plan, root)
+    assert git(root, "rev-parse", f"v{bumped}^{{commit}}") == plan["base"]
+
+
+def test_prepared_version_must_match_title_and_build(repository):
+    root = repository
+    before = metadata(root)
+    version = release.next_version(before["version"], "perf: improve rendering")
+    release.set_version(root, version, before["build"])
+    git(root, "commit", "-am", "stale build")
+    git(root, "push", "origin", "main")
+    with pytest.raises(ValueError, match="Prepared version"):
+        prepare(root, event(root))
+
+
 def test_published_retry_skips_build(repository, monkeypatch):
     root = repository
     payload = event(root)
@@ -104,7 +134,10 @@ def test_new_merge_during_build_preserves_changes_and_pins_built_commit(reposito
     assert git(root, "rev-parse", "origin/main^") == newer
     assert git(root, "rev-parse", f"{plan['tag']}^{{commit}}") == plan["candidate"]
     assert not (root / "new-feature.txt").exists()
-    next_plan = prepare(root, event(root, number=3, title="feat: another merge"))
+    # GitHub identifies the merged PR by its SHA, not the later bot metadata commit.
+    merged = event(root, number=3, title="feat: another merge")
+    merged["pull_request"]["merge_commit_sha"] = newer
+    next_plan = prepare(root, merged)
     assert next_plan["version"] == release.next_version(plan["version"], "feat: another merge")
 
 

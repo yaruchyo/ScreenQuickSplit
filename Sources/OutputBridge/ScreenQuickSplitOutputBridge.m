@@ -49,8 +49,8 @@ NSDictionary *ScreenQuickSplitOutputPreflight(void) {
     verified = NO;
     @try {
         char build[128] = {0}; size_t size = sizeof(build);
-        if (sysctlbyname("kern.osversion", build, &size, NULL, 0) || strcmp(build, "26B131"))
-            return @{@"available": @NO, @"error": @"Output provider requires reviewed macOS build 26B131."};
+        // Build numbers are diagnostic only. Match the loaded binaries as a unit.
+        NSString *buildID = sysctlbyname("kern.osversion", build, &size, NULL, 0) ? @"unknown" : @(build);
         sky = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/SkyLight", RTLD_NOW);
         void *core = dlopen("/System/Library/Frameworks/CoreDisplay.framework/Versions/A/CoreDisplay", RTLD_NOW);
         if (!sky || !core) return @{@"available": @NO, @"error": @"Output frameworks unavailable."};
@@ -71,10 +71,8 @@ NSDictionary *ScreenQuickSplitOutputPreflight(void) {
                 cursor += command->cmdsize;
             }
         }
-        if (![images[@"SkyLight"] isEqual:@"1ad26afbb313308695f043fc18b8fbca"] ||
-            ![images[@"CoreDisplay"] isEqual:@"d513002dad2f3cc1a37181b9162d9939"])
-            return @{@"available": @NO, @"error": @"Output framework UUID differs from the reviewed ABI."};
-        const struct { const char *name; CC_LONG length; const char *hash; } exports[] = {
+        typedef struct { const char *name; CC_LONG length; const char *hash; } Export;
+        static const Export original[] = {
             {"SLSMainConnectionID", 92, "4d98f15810e67e06653ca81a7e8c2f3c7deb8d13532f8900a03bc9e73b611d20"},
             {"SLSBeginDisplayConfiguration", 148, "97d9f40fbf2ad414368559f1e3835ef428799f8c85c0388f277bd3d6dfc7598f"},
             {"SLSConfigureDisplayIndependentOutput", 272, "6ad5225f2eb1d9cd26bb00bdb9594c1372c27640749ff513584527aeeee21ac7"},
@@ -84,7 +82,30 @@ NSDictionary *ScreenQuickSplitOutputPreflight(void) {
             {"SLSSetPresentationDisplay", 68, "f92c9d40def62d985e0894c0237bbe822152f5c5b7033b4655874a54251b1774"},
             {"SLSIsPresentationDisplay", 368, "1be414e19460d7aa9d31ba3f7dc08cc52510041a24be73b6857432a351591258"},
         };
-        for (NSUInteger i = 0; i < sizeof(exports) / sizeof(exports[0]); i++) {
+        static const Export updated[] = {
+            {"SLSMainConnectionID", 92, "1273f41a0f5025df9560f3629d5c8ea81d30f432df2997e462cef54bccf8ecd3"},
+            {"SLSBeginDisplayConfiguration", 148, "1cff7b72f776c8c537bc7787e43589537818d5ec80f2e4a0817340e3f8b11153"},
+            {"SLSConfigureDisplayIndependentOutput", 272, "6313de2abc470d62a9ca6f054bb613f76ea44d91254f7815fc8032bf12873562"},
+            {"SLSCompleteDisplayConfigurationWithOption", 2104, "9424ba2d27ade09bc6ae8876bbe69ffe8f8bfdb9b4d3364e19bb99b3c62e6a7f"},
+            {"SLSCancelDisplayConfiguration", 100, "f40078ce6f09dc2304d2fda9b60ebdde6b95fe7b295a3aae29e6b03663facf56"},
+            {"SLSSetPresentationDisplayApp", 424, "f67a2c3e7b26285560649bfeba41f6d8d1e022fefeb2e303200a81be279ea6e0"},
+            {"SLSSetPresentationDisplay", 68, "bcc3d726b972af3c400eef1503f7f76071b4935bb0971fb2f1a5dab9560c8900"},
+            {"SLSIsPresentationDisplay", 368, "c4d52888a28acbf9a7dbead072f32e6a0a4068d87380f4795635a493bef60389"},
+        };
+        _Static_assert(sizeof(original) == sizeof(updated), "Incomplete output profile");
+        const Export *exports;
+        if ([images[@"SkyLight"] isEqual:@"1ad26afbb313308695f043fc18b8fbca"] &&
+            [images[@"CoreDisplay"] isEqual:@"d513002dad2f3cc1a37181b9162d9939"]) {
+            exports = original;
+        } else if ([images[@"SkyLight"] isEqual:@"73dfedc1d7db372d8c2c804239cf94c9"] &&
+                   [images[@"CoreDisplay"] isEqual:@"4d4c93a66f2334ae84e4095a84746d74"]) {
+            exports = updated;
+        } else {
+            return @{@"available": @NO, @"error": [NSString stringWithFormat:
+                @"Unrecognized display frameworks on macOS build %@. Check for a Screen Quick Split update.", buildID]};
+        }
+        const NSUInteger count = sizeof(original) / sizeof(original[0]);
+        for (NSUInteger i = 0; i < count; i++) {
             const void *function = dlsym(sky, exports[i].name);
             unsigned char digest[CC_SHA256_DIGEST_LENGTH];
             if (!function) return @{@"available": @NO, @"error": @"Missing output export."};
@@ -103,8 +124,8 @@ NSDictionary *ScreenQuickSplitOutputPreflight(void) {
             ![mgr respondsToSelector:@selector(displays)])
             return @{@"available": @NO, @"error": @"Independent-output readback is unavailable."};
         verified = YES;
-        return @{@"available": @YES, @"build": @"26B131", @"images": images,
-                 @"verified_exports": @8, @"selection": @"exclusive-process-window-set",
+        return @{@"available": @YES, @"build": buildID, @"images": images,
+                 @"verified_exports": @(count), @"selection": @"exclusive-process-window-set",
                  @"product_acceptance_verified": @NO};
     } @catch (NSException *error) {
         return @{@"available": @NO, @"error": error.reason ?: @"Output preflight failed."};

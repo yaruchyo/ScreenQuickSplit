@@ -10,7 +10,7 @@ Adjust their proportions. Share one workspace. Return to full width with one tog
 
 ![Platform: macOS](https://img.shields.io/badge/platform-macOS-333333)
 ![Interface: SwiftUI and AppKit](https://img.shields.io/badge/UI-SwiftUI%20%2B%20AppKit-007AFF)
-![Required macOS build: 26B131](https://img.shields.io/badge/macOS%20build-26B131-666666)
+![Tested on macOS 27.2.1 and 27.3](https://img.shields.io/badge/macOS-27.2.1%20%7C%2027.3-666666)
 
 [Overview](#overview) · [Comparison](#comparison) · [Architecture](#architecture) · [Compatibility](#compatibility) · [Setup](#setup) · [Development](#development)
 
@@ -33,7 +33,7 @@ The project combines software-created displays with macOS's native presentation-
 A primary use case is presenting from an ultrawide: share a conventionally sized workspace while keeping notes, chat, and reference material beside it. Your MacBook screen remains available as another workspace.
 
 > [!NOTE]
-> The verified setup is a MacBook and Dell U3425WE over direct Thunderbolt, on reviewed macOS build **26B131**. Other displays appear in the selector, but that does not establish compatibility. See [Compatibility](#compatibility) before building or setting up the application.
+> Tested on a MacBook with a Dell U3425WE over one Thunderbolt cable. Check [compatibility](#compatibility) before setup; a display appearing in the selector does not establish support.
 
 ### Choose your split
 
@@ -114,13 +114,13 @@ flowchart TB
 *Split-mode pipeline. The MacBook display remains an independent desktop.*
 
 1. **Desktop creation.** Two `CGVirtualDisplay` objects provide Presentation and Private. The renderer resolves the target dimensions and requested ratio into one geometry value used by topology, capture, composition, and window placement.
-2. **Capture and composition.** ScreenCaptureKit captures the source displays. IOSurface-backed frames are presented through Core Animation layers in a concealed composition window.
+2. **Capture and composition.** VideoToolbox converts ScreenCaptureKit frames for Core Animation, falling back to direct IOSurface presentation if conversion fails.
 3. **Physical output.** A guarded SkyLight bridge configures independent output and directs the helper's window content to the selected physical monitor.
 4. **Retained transitions.** Full/Split changes and resizing reuse the virtual-display objects. Capture and display modes are updated, and readiness requires the confirmed layout and fresh frames for that geometry.
 
 ### Session behavior
 
-Full is an internal preparation state: Presentation fills the output and Private is a mirrored follower. Turning Presentation mode off ends the session; Presentation windows return to the monitor and Private windows move to the MacBook. Move them back manually if needed in the next session.
+Presentation mode starts directly in Split. Off restores the native Dell and moves Private windows to the MacBook. The next activation can return unchanged windows to Private. A one-use, owner-only local file (`parked-windows.json`) holds window and process IDs, positions, monitor serial and boot session, without titles or pixels.
 
 The app keeps preview intent, in-flight requests, and confirmed state separate. A requested layout is not treated as applied until the helper confirms it. Output publication is gated during transitions and failures; uncertain cleanup retains the resources needed to retry.
 
@@ -135,7 +135,7 @@ The output bridge uses this sequence:
 
 The selector is name-based, not an exact-window authorization token. The helper constrains the source set to one eligible composition window and checks the destination and output state.
 
-Before enabling this path, the bridge verifies the macOS build, framework UUIDs, and reviewed function bytes. Release disables presentation, clears the source selection, and restores the display role when the session still owns that restoration. External handoffs and removed destinations follow separate cleanup paths.
+The bridge checks the SkyLight and CoreDisplay UUID pair and fingerprints of eight functions. The macOS build number is diagnostic only. Release disables presentation, clears the source selection, and restores the display role when the session still owns that restoration. External handoffs and removed destinations follow separate cleanup paths.
 
 See [`ScreenQuickSplitOutputBridge.m`](Sources/OutputBridge/ScreenQuickSplitOutputBridge.m), [`ProcessNameOutputAttachment.swift`](Sources/SessionRenderer/ProcessNameOutputAttachment.swift), and [`OutputAttachmentSession.swift`](Sources/SessionRenderer/OutputAttachmentSession.swift).
 
@@ -145,7 +145,7 @@ See [`ScreenQuickSplitOutputBridge.m`](Sources/OutputBridge/ScreenQuickSplitOutp
 
 | Requirement | Current boundary |
 | --- | --- |
-| **macOS** | Reviewed build **26B131**, with matching framework binaries |
+| **macOS** | Matching display frameworks; tested on 27.2.1 (26B131) and 27.3 (26C62) |
 | **Computer** | MacBook with its built-in display active |
 | **Verified monitor** | Dell U3425WE, unscaled 3440 × 1440, direct Thunderbolt |
 | **Monitor configuration** | PIP/PBP and Screen Partition off; extended desktop before activation |
@@ -259,7 +259,7 @@ python3 -B tools/package_dmg.py
 
 See [releasing](docs/releasing.md) for version validation, GitHub Actions, and prerelease publication.
 
-See the [product contract](.agents/skills/screenquicksplit-context/references/product.md), [architecture guidance](.agents/skills/screenquicksplit-architecture/SKILL.md), and [open technical decisions](OpenQuestions.md) for implementation context.
+See the [product contract](.agents/skills/screenquicksplit-context/references/product.md), [architecture guidance](.agents/skills/screenquicksplit-architecture/SKILL.md), [major experiments](EXPERIMENTS.md), and [open technical decisions](.agents/open-questions.md) for implementation context.
 
 ## License
 

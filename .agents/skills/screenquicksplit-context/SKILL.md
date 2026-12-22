@@ -1,15 +1,14 @@
 ---
 name: screenquicksplit-context
-description: "Orient work on ScreenQuickSplit: find product requirements and the right implementation area. Use for product questions, resuming work, and choosing task scope."
+description: "Start here to scope Screen Quick Split work or check product behavior."
 ---
 
-# Screen Quick Split context
+# Screen Quick Split
 
-Read the [product requirements](references/product.md) for intended behavior.
-Use [Package.swift](../../../Package.swift) for targets and dependencies, and Git
-for change history. Inspect current source and runtime evidence for status.
+Read the [product contract](references/product.md). Verify current behavior in source and runtime evidence.
 
-- Feature or refactor: [architecture](../screenquicksplit-architecture/SKILL.md).
-- Build, test or install: [development](../screenquicksplit-development/SKILL.md).
-- Design a trial, compare benchmarks or preserve findings: [experiments](../screenquicksplit-experiments/SKILL.md).
-- Capture, displays or permissions: [macOS](../screenquicksplit-macos/SKILL.md).
+- [Architecture](../screenquicksplit-architecture/SKILL.md): ownership and dependencies.
+- [Development](../screenquicksplit-development/SKILL.md): builds, tests and installation.
+- [Experiments](../screenquicksplit-experiments/SKILL.md): comparisons and evidence.
+- [macOS](../screenquicksplit-macos/SKILL.md): displays, capture and recovery.
+- [Mail and ColorSync](../screenquicksplit-mail-colorsync/SKILL.md): hangs and profile churn.

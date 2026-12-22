@@ -26,7 +26,7 @@ def main():
                        "tests/ScreenQuickSplitAppTests/run_clt_tests.py"):
             subprocess.run([sys.executable, "-B", str(ROOT / runner)], cwd=ROOT, check=True)
     else:
-        subprocess.run(["/usr/bin/xcrun", "swift", "test", "--scratch-path", "build/tests"],
+        subprocess.run(["/usr/bin/xcrun", "swift", "test", "--scratch-path", "build/tests/xctest"],
                        cwd=ROOT, check=True)
     if not args.native_only:
         subprocess.run([sys.executable, "-B", "-m", "pytest", "-q", "-p", "no:cacheprovider",

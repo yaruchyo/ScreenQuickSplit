@@ -37,6 +37,14 @@ def test_metadata_drift_rejected(project, relative):
         release_metadata.metadata(project)
 
 
+def test_stale_locked_project_version_rejected(project):
+    lock = project / "uv.lock"
+    version = release_metadata.metadata(project)["version"]
+    lock.write_text(lock.read_text().replace(f'version = "{version}"', 'version = "999.0.0"'))
+    with pytest.raises(ValueError, match="Locked package version"):
+        release_metadata.metadata(project)
+
+
 def test_stale_built_helper_rejected(project):
     from tools.bundles import helper_path
 

@@ -208,8 +208,15 @@ final class SessionDelegate: NSObject, NSApplicationDelegate {
                 if !backend.hasResources {
                     backend.target = request.displayID
                     if let split = request.split { backend.splitConfig = split }
+                } else if controller.ready {
+                    guard request.displayID == backend.target else {
+                        throw SplitError("The active session belongs to a different display.")
+                    }
+                    if let split = request.split, try backend.geometry(for: split) != backend.resolved {
+                        throw SplitError("Switch the active partition explicitly before preparing again.")
+                    }
                 }
-                try await controller.prepare()
+                try await controller.prepare(request.split == nil ? .full : .split)
             case "full", "split":
                 let geometry = command == "split" ? try request.split.map { try backend.geometry(for: $0) } : nil
                 try await controller.switchMode(SessionCore.WorkspaceMode(rawValue: command)!,

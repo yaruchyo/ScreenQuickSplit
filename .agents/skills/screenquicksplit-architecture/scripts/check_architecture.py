@@ -32,7 +32,8 @@ TARGETS = {
         "Sources/SessionRenderer", "executable",
         {"SessionCore", "ScreenQuickSplitProtocol", "OutputBridge"},
          {"Foundation", "AppKit", "ApplicationServices", "CoreGraphics", "CoreMedia", "CryptoKit",
-         "CoreVideo", "ScreenCaptureKit", "QuartzCore", "IOSurface", "IOKit", "Darwin", "os"},
+         "CoreVideo", "VideoToolbox", "ScreenCaptureKit", "QuartzCore", "IOSurface", "IOKit",
+         "Darwin", "os"},
     ),
 }
 PRODUCTS = {"ScreenQuickSplit": "ScreenQuickSplitApp",
@@ -167,7 +168,7 @@ def main() -> int:
     try:
         result = subprocess.run([
             "/usr/bin/xcrun", "swift", "package", "--scratch-path",
-            str(ROOT / "build/architecture-check"), "dump-package",
+            str(ROOT / "build/tests/architecture"), "dump-package",
         ], cwd=ROOT, check=True, capture_output=True, text=True, timeout=60)
         errors = validate(ROOT, json.loads(result.stdout))
     except (OSError, subprocess.SubprocessError, ValueError) as error:

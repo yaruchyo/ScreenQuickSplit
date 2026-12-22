@@ -23,7 +23,7 @@ def check_report(text: str, decision: str) -> list[str]:
     return errors
 
 
-def check_runs(folder: Path, runs: list, minimum: int) -> list[str]:
+def check_runs(folder: Path, runs: list, minimum: int, selected: str = "candidate") -> list[str]:
     errors = []
     ids = set()
     evidence = set()
@@ -45,7 +45,15 @@ def check_runs(folder: Path, runs: list, minimum: int) -> list[str]:
         if variant not in ("baseline", "candidate"):
             errors.append(f"{label}: expected baseline or candidate")
         elif run.get("status") == "valid":
-            valid[variant] += 1
+            arm = run.get("arm", variant)
+            if (
+                not isinstance(arm, str)
+                or not arm.strip()
+                or (arm == "baseline") != (variant == "baseline")
+            ):
+                errors.append(f"{label}: invalid arm for {variant}")
+            else:
+                valid[arm] += 1
         elif run.get("status") == "invalid":
             if not isinstance(run.get("reason"), str) or not run["reason"].strip():
                 errors.append(f"{label}: invalid attempt needs a reason")
@@ -62,8 +70,15 @@ def check_runs(folder: Path, runs: list, minimum: int) -> list[str]:
             errors.append(f"{label}: supply distinct run evidence")
         elif not path.is_file() or not path.stat().st_size:
             errors.append(f"{label}: missing or empty evidence: {entry}")
+        elif path.name == "run.json" and (folder / "workload.json").is_file():
+            receipt = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(receipt, dict) or any(
+                receipt.get(k) != run.get(k, variant if k == "arm" else None)
+                for k in ("id", "variant", "arm", "build", "status")
+            ):
+                errors.append(f"{label}: manifest does not match runner receipt")
         evidence.add(path)
-    for variant in ("baseline", "candidate"):
+    for variant in ("baseline", selected):
         if valid[variant] < minimum:
             errors.append(f"keep requires at least {minimum} valid {variant} runs")
     return errors
@@ -101,7 +116,10 @@ def validate(folder: Path) -> list[str]:
     if not isinstance(runs, list) or not runs:
         return [*errors, "manifest.json: expected a nonempty runs array"]
     minimum = 5 if kind == "performance" else 2
-    errors.extend(check_runs(folder, runs, minimum if decision == "keep" else 0))
+    selected = manifest.get("selected_candidate", "candidate")
+    if not isinstance(selected, str) or not selected.strip() or selected == "baseline":
+        return [*errors, "manifest.json: expected a candidate name"]
+    errors.extend(check_runs(folder, runs, minimum if decision == "keep" else 0, selected))
     return errors
 
 

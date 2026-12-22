@@ -2,6 +2,7 @@ import AppKit
 import ScreenCaptureKit
 import CoreMedia
 import CoreVideo
+import VideoToolbox
 import SessionCore
 
 /// Capture ownership and IOSurface lifetime are main-actor confined. SCK sample
@@ -107,8 +108,9 @@ final class SessionFeed: NSObject, SCStreamOutput, SCStreamDelegate {
         let received = Self.timestamp()
         guard self.stream === stream,
               type == .screen, sample.isValid,
-              let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false)
-                as? [[SCStreamFrameInfo: Any]], let raw = attachments.first?[.status] as? Int,
+              let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false),
+              let info = (attachments as NSArray).firstObject as? NSDictionary,
+              let raw = info[SCStreamFrameInfo.status.rawValue] as? Int,
               let status = SCFrameStatus(rawValue: raw) else { return }
         if status == .stopped {
             // Retirement evidence is independent of permission to publish pixels.
@@ -153,15 +155,28 @@ final class SessionFeed: NSObject, SCStreamOutput, SCStreamDelegate {
         guard publication.permits(lease) else { return }
         let assigning = Diagnostics.traceFrames ? Self.timestamp() : 0
         retained = pixel
-        layer.contents = surface
+        // Let VideoToolbox carry the buffer's color space into Core Animation.
+        // Direct surface commits can reparse the entire ICC profile on every frame.
+        var image: CGImage?
+        let result = VTCreateCGImageFromCVPixelBuffer(pixel, options: nil, imageOut: &image)
+        let converted = Diagnostics.traceFrames ? Self.timestamp() : 0
+        if result == noErr, let image {
+            layer.contents = image
+        } else {
+            layer.contents = surface
+        }
         if layer.superlayer != nil { CATransaction.flush() }
         let submitted = Self.timestamp()
-        let displayed = (attachments.first?[.displayTime] as? NSNumber).map {
+        let displayed = (info[SCStreamFrameInfo.displayTime.rawValue] as? NSNumber).map {
             $0.doubleValue * Self.secondsPerTick
         }
         frames += 1
         if Diagnostics.traceFrames {
-            trace.append([displayed ?? 0, received, assigning, submitted])
+            // Log only numeric buffer identity and timing, never retain the surface.
+            let damage = Self.damageSummary(info[SCStreamFrameInfo.dirtyRects.rawValue])
+            trace.append([displayed ?? 0, received, assigning, submitted, converted,
+                          Double(IOSurfaceGetID(surface)), Double(IOSurfaceGetSeed(surface)),
+                          result == noErr && image != nil ? 1 : 0, damage.count, damage.area])
             if trace.count >= 60 { flushTrace() }
         }
         timing.recordFrame(displayedAt: displayed, receivedAt: received, submittedAt: submitted)
@@ -171,6 +186,18 @@ final class SessionFeed: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     // Only numbers go to the bounded diagnostics queue. Never retain a capture buffer.
+    private static func damageSummary(_ raw: Any?) -> (count: Double, area: Double) {
+        guard let raw else { return (-1, 0) }
+        guard let rects = raw as? [NSDictionary] else { return (-2, 0) }
+        var area = 0.0
+        for value in rects {
+            guard let rect = CGRect(dictionaryRepresentation: value as CFDictionary),
+                  rect.width.isFinite, rect.height.isFinite else { return (-2, 0) }
+            if !rect.isEmpty { area += rect.width * rect.height }
+        }
+        return (Double(rects.count), area)
+    }
+
     private func flushTrace() {
         guard !trace.isEmpty else { return }
         Diagnostics.record("frame-trace", ["display_id": id, "width": width, "height": height,
