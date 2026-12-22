@@ -460,13 +460,20 @@ final class SessionStore {
             let valid = selected == target && next.ok && (command == .status || next.failure == nil) && next.permissionsGranted
                 && next.attachmentAvailable && !next.rendererRestartRequired && !quitting && !restarting
             if command == .prepare {
-                if valid && next.verifiedReady && next.mode == .full && !next.busy {
+                if valid && next.verifiedReady && !next.busy && next.mode == .split {
+                    preparation = nil
+                    requestedSplit = currentSplit
+                    commandError = confirmSplit(next)
+                    if let start = timingStart { requestToReplyMS = (clock.now - start) * 1_000 }
+                    timingStart = nil; timingTarget = nil
+                } else if valid && next.verifiedReady && next.mode == .full && !next.busy {
                     preparation = nil
                     send(.split, split: currentSplit)
                     return
+                } else {
+                    cancelActivation()
+                    if next.failure == nil { commandError = "Preparation did not confirm a ready session; Split was cancelled." }
                 }
-                cancelActivation()
-                if next.failure == nil { commandError = "Preparation did not confirm a ready Full session; Split was cancelled." }
             } else if command == .status && (!valid || !canPrepare) { cancelActivation() }
         }
 
@@ -477,7 +484,7 @@ final class SessionStore {
             }
             timingStart = nil; timingTarget = nil
         }
-        if command == .release || command == .prepare || sessionLost { requestToReplyMS = nil }
+        if command == .release || (command == .prepare && next.mode != .split) || sessionLost { requestToReplyMS = nil }
 
         if command == .quit {
             cleanQuitAcknowledged = next.clean && next.failure == nil

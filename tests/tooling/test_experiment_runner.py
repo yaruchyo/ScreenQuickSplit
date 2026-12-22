@@ -23,6 +23,24 @@ def runner(tmp_path, monkeypatch):
     return invoke
 
 
+def test_shared_evidence_only_accepts_primary_checkout(tmp_path, monkeypatch):
+    primary = tmp_path / "main"
+    shared = primary / "build/experiments"
+    shared.mkdir(parents=True)
+    checkout = tmp_path / "feature"
+    (checkout / "build").mkdir(parents=True)
+    (checkout / ".git").write_text("gitdir: fixture")
+    monkeypatch.setattr(subprocess, "check_output", lambda *a, **kw: str(primary / ".git"))
+    link = checkout / "build/experiments"
+    link.symlink_to(shared)
+    assert run.trace.experiment_root(checkout) == shared
+    assert run.trace.experiment_root(primary) == shared
+    link.unlink()
+    link.symlink_to(tmp_path)
+    with pytest.raises(ValueError, match="symlink"):
+        run.trace.experiment_root(checkout)
+
+
 def test_resume_preserves_failure_and_comparison_excludes_it(runner, tmp_path, monkeypatch, capsys):
     def sample(cmd, check):
         path = run.Path(cmd[cmd.index("--output") + 1])

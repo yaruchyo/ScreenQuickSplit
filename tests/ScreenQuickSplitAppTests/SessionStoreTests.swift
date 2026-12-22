@@ -140,6 +140,20 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertFalse(client.commands.contains(.prepare))
     }
 
+    @MainActor func testDirectSplitPreparationConfirmsOnceAndReleases() throws {
+        let (store, client, _, clock) = try setup()
+        store.setPresentationEnabled(true)
+        clock.now += 0.25
+        try client.respond(ready("split"))
+        XCTAssertEqual(client.commands, [.status, .prepare])
+        XCTAssertTrue(store.state.presentationEnabled)
+        XCTAssertFalse(store.state.preparingSplit)
+        XCTAssertFalse(store.state.busy)
+        XCTAssertEqual(store.state.requestToReplyMS ?? 0, 250, accuracy: 0.01)
+        store.setPresentationEnabled(false)
+        XCTAssertEqual(client.commands.last, .release)
+    }
+
     @MainActor func testTurningOffReleasesAndNextActivationPreparesAgain() throws {
         let (store, client, _, clock) = try setup()
         XCTAssertEqual(client.commands, [.status]); XCTAssertTrue(store.state.canToggle)

@@ -150,7 +150,7 @@ def benchmark(args):
         arms[1].layout, arms[1].variant, arms[1].candidate = "split", "candidate", "split"
     if sys.platform != "darwin":
         raise ValueError("capture requires macOS")
-    base = ROOT / "build/experiments"
+    base = trace.experiment_root(ROOT)
     folder = base / group(args.experiment)
     if any((folder / sub).resolve() != folder / sub for sub in ("telemetry", "recordings")):
         raise ValueError("unexpected output symlink")

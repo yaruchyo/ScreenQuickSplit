@@ -39,6 +39,22 @@ WATCH = {
 }
 
 
+def experiment_root(root: Path) -> Path:
+    """Allow a worktree link only to this repository's primary evidence directory."""
+    local = root / "build/experiments"
+    if local.resolve() == local:
+        return local
+    if local.is_symlink() and not local.parent.is_symlink() and (root / ".git").is_file():
+        common = subprocess.check_output(
+            ["git", "-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            text=True,
+        ).strip()
+        shared = Path(common).parent / "build/experiments"
+        if shared.is_dir() and local.resolve() == shared:
+            return shared
+    raise ValueError("unexpected experiment root symlink")
+
+
 def run(*args):
     try:
         return subprocess.check_output(args, stderr=subprocess.DEVNULL, timeout=4)
@@ -121,12 +137,11 @@ def frames(obj, start):
     """Rebase mach ticks (converted to seconds by the helper) to wall time."""
     if obj.get("event") != "frame-trace":
         return
-    for number, (source, received, assigning, submitted) in enumerate(
-        obj["samples"], obj["first_frame"]
-    ):
+    for number, sample in enumerate(obj["samples"], obj["first_frame"]):
+        source, received, assigning, submitted, *extra = sample
         wall = obj["unix"] + (received - obj["anchor"])
         if wall >= start:
-            yield {
+            row = {
                 "unix": wall,
                 "number": number,
                 "display_id": obj["display_id"],
@@ -134,9 +149,30 @@ def frames(obj, start):
                 "helper_pid": obj["helper_pid"],
                 "received": received,
                 "source": source or None,
+                # WindowServer display time can be later than callback receipt.
+                "source_delta_ms": (received - source) * 1000 if source else None,
                 "before_layer_ms": (assigning - received) * 1000,
                 "layer_ms": (submitted - assigning) * 1000,
             }
+            if extra:
+                converted, surface_id, seed, used_image, *damage = extra
+                if damage:
+                    count, area = damage
+                    row["damage"] = (
+                        ("missing" if count == -1 else "malformed")
+                        if count < 0
+                        else ("empty" if area == 0 else "changed")
+                    )
+                    if count >= 0:
+                        row.update(dirty_rects=int(count), dirty_area_sum=area)
+                row.update(
+                    conversion_ms=(converted - assigning) * 1000,
+                    publication_ms=(submitted - converted) * 1000,
+                    surface_id=int(surface_id),
+                    surface_seed=int(seed),
+                    used_image=bool(used_image),
+                )
+            yield row
 
 
 def capture(line):
@@ -354,7 +390,7 @@ def main():
         if missing:
             parser.error("missing required processes: " + ", ".join(missing))
     os.umask(0o077)
-    root = ROOT / "build/experiments"
+    root = experiment_root(ROOT)
     root.mkdir(parents=True, exist_ok=True)
     if args.output:
         folder = args.output.resolve()

@@ -79,6 +79,36 @@ def test_frame_sequence_survives_filtering_and_preserves_missing_time():
     assert row["source"] is None
     assert row["unix"] == 199
     assert row["before_layer_ms"] == row["layer_ms"] == 125
+    assert "surface_id" not in row
+    batch["samples"][1].extend([9.15625, 999, 4294967295, 0])
+    (extended,) = frames(batch, 199)
+    assert extended["number"] == 101
+    assert extended["conversion_ms"] == 31.25
+    assert extended["publication_ms"] == 93.75
+    assert extended["surface_id"] == 999
+    assert extended["surface_seed"] == 4294967295
+    assert extended["used_image"] is False
+
+
+@pytest.mark.parametrize(
+    "count,area,state",
+    [(-1, 0, "missing"), (-2, 0, "malformed"), (2, 0, "empty"), (1, 64, "changed")],
+)
+def test_damage_distinguishes_unknown_from_empty_and_preserves_future_time(count, area, state):
+    batch = dict(
+        event="frame-trace",
+        anchor=1,
+        unix=100,
+        first_frame=1,
+        display_id=7,
+        width=880,
+        helper_pid=15,
+        samples=[[1.125, 1, 1, 1, 1, 7, 1, 1, count, area]],
+    )
+    (row,) = frames(batch, 100)
+    assert row["source_delta_ms"] == -125
+    assert row["damage"] == state
+    assert row.get("dirty_area_sum") == (area if count >= 0 else None)
 
 
 def test_tail_does_not_replay_previous_session_and_handles_rotation(tmp_path):

@@ -64,7 +64,7 @@ public protocol SessionBackend: AnyObject {
     func reconcileExternalArrangement() throws -> Bool
     var needsArrangementPublication: Bool { get }
     func observe() -> SessionObservation
-    func prepare() async throws
+    func prepare(_ initialMode: WorkspaceMode) async throws
     /// Read-only planning. Must not alter windows, topology or capture publication.
     func inspectBefore(_ mode: WorkspaceMode, geometry: Geometry.Resolved?) async throws
     func placeBefore(_ mode: WorkspaceMode, geometry: Geometry.Resolved?) async throws
@@ -270,13 +270,18 @@ public final class SessionController {
         }
     }
 
-    public func prepare() async throws {
+    public func prepare(_ initialMode: WorkspaceMode = .full) async throws {
         guard !busy else { throw SplitError("A native session operation is already in progress.") }
         guard !rendererRestartRequired else {
             throw SplitError("Restart the released renderer before preparing another session.")
         }
         healthCheck()
-        if ready { return }
+        if ready {
+            guard mode == initialMode else {
+                throw SplitError("The active session has a different mode. Switch modes explicitly.")
+            }
+            return
+        }
         guard !backend.observe().resources else {
             throw SplitError("Recover or release the retained session before preparing again.")
         }
@@ -299,14 +304,14 @@ public final class SessionController {
         backend.beginPublication()
         defer { busy = false }
         do {
-            try await backend.prepare()
+            try await backend.prepare(initialMode)
             let observed = backend.observe()
-            guard token == generation, observed.ready(for: .full) else {
-                throw SplitError("Preparation did not establish a verified full-width native session.")
+            guard token == generation, observed.ready(for: initialMode) else {
+                throw SplitError("Preparation did not establish the requested display mode.")
             }
             sessionCarrier = observed.carrierID
             sessionDisplays = observed.displayIDs
-            mode = .full
+            mode = initialMode
             phase = .ready
             stage = "ready"
         } catch {

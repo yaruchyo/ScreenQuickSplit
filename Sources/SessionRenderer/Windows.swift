@@ -15,9 +15,16 @@ final class AXWindowToken: @unchecked Sendable {
 struct ManagedWindow: Sendable {
     let token: AXWindowToken
     let pid: pid_t
+    let windowID: CGWindowID?
     let frame: CGRect
     let fullScreen: Bool
     let appName: String
+
+    init(token: AXWindowToken, pid: pid_t, windowID: CGWindowID? = nil,
+         frame: CGRect, fullScreen: Bool, appName: String) {
+        self.token = token; self.pid = pid; self.windowID = windowID
+        self.frame = frame; self.fullScreen = fullScreen; self.appName = appName
+    }
 }
 
 struct WindowPlacementTarget: Sendable {
@@ -124,6 +131,18 @@ private final class AXWindowExecutor: @unchecked Sendable {
         } onCancel: { operation.cancel() }
     }
 
+    private static let axWindowID: (@convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError)? = {
+        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_AXUIElementGetWindow") else { return nil }
+        return unsafeBitCast(symbol, to: (@convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError).self)
+    }()
+
+    private func windowID(_ element: AXUIElement) -> CGWindowID? {
+        guard let getter = Self.axWindowID else { return nil }
+        var id: CGWindowID = 0
+        guard getter(element, &id) == .success, id != 0 else { return nil }
+        return id
+    }
+
     private func token(_ element: AXUIElement, pid: pid_t) -> AXWindowToken {
         dispatchPrecondition(condition: .onQueue(queue))
         tokens = tokens.compactMapValues {
@@ -197,7 +216,7 @@ private final class AXWindowExecutor: @unchecked Sendable {
                 excludedRegions: excludedRegions, previous: previous,
                 read: { try self.read($0, $1, operation: operation, until: deadline) },
                 makeWindow: { ManagedWindow(token: self.token($0, pid: app.pid), pid: app.pid,
-                    frame: $1, fullScreen: $2, appName: app.name) },
+                    windowID: self.windowID($0), frame: $1, fullScreen: $2, appName: app.name) },
                 token: { self.token($0, pid: app.pid) }, failed: failed)
         } catch is CancellationError { throw CancellationError() }
         catch {
@@ -240,6 +259,26 @@ private final class AXWindowExecutor: @unchecked Sendable {
             point = Geometry.clamp(CGRect(origin: point, size: previous.size), to: destination).origin
         }
         guard let sizeValue = AXValueCreate(.cgSize, &size), let position = AXValueCreate(.cgPoint, &point) else { return }
+        // Suppress AXEnhancedUserInterface animations during placement so Electron
+        // and Chromium windows settle in one pass; always restore if we changed it.
+        let appElement = AXUIElementCreateApplication(target.window.pid)
+        let enhancedKey = "AXEnhancedUserInterface" as CFString
+        var restoreEnhanced = false
+        if let timeout = try? operation.timeout(),
+           AXUIElementSetMessagingTimeout(appElement, min(timeout, 0.1)) == .success {
+            var current: CFTypeRef?
+            if AXUIElementCopyAttributeValue(appElement, enhancedKey, &current) == .success,
+               (current as? Bool) == true,
+               AXUIElementSetAttributeValue(appElement, enhancedKey, kCFBooleanFalse) == .success {
+                restoreEnhanced = true
+            }
+        }
+        defer {
+            if restoreEnhanced {
+                _ = AXUIElementSetMessagingTimeout(appElement, 0.1)
+                _ = AXUIElementSetAttributeValue(appElement, enhancedKey, kCFBooleanTrue)
+            }
+        }
         // A read-only size does not prohibit positioning. Every setter consumes
         // the same absolute budget, and every outcome still requires readback.
         for (key, value) in [(kAXSizeAttribute, sizeValue), (kAXPositionAttribute, position), (kAXSizeAttribute, sizeValue)] {

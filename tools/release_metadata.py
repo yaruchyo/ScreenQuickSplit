@@ -101,6 +101,12 @@ def metadata(root: Path = ROOT, *, tag: str | None = None, bundle: Path | None =
     project = tomllib.loads((root / "pyproject.toml").read_text())
     if project["project"]["version"] != version:
         raise ValueError("Tooling version differs from application metadata")
+    lock = tomllib.loads((root / "uv.lock").read_text())
+    packages = [p for p in lock["package"] if p["name"] == "screenquicksplit"]
+    if len(packages) != 1:
+        raise ValueError("Expected one screenquicksplit package in uv.lock")
+    if packages[0].get("version") != version:
+        raise ValueError("Locked package version differs from application metadata")
     expected_tag = f"v{version}"
     if tag is not None and tag != expected_tag:
         raise ValueError(f"Tag {tag!r} does not match {expected_tag}")

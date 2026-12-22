@@ -5,6 +5,7 @@
         try tests.testSetupNeedsExplicitIntentAndRuntimeRoleBeforeActivation()
         try tests.testUnknownRoleAndActiveSessionBlockSetupMutations()
         try tests.testSetupCancellationAndTimeoutRemainVisibleAndQuitWaits()
+        try tests.testDirectSplitPreparationConfirmsOnceAndReleases()
         try tests.testTurningOffReleasesAndNextActivationPreparesAgain()
         try tests.testUnverifiedPrepareDoesNotContinueToSplit()
         try tests.testCleanRollbackFaultAllowsExplicitRetryAfterStatus()
@@ -39,7 +40,7 @@
         try tests.testSplitPreferencesArePerMonitorAndSaveErrorsVisible()
         try tests.testConfirmedResizeDoesNotHideSettingsSaveFailure()
         try tests.testLegacySplitMigratesToCanonicalDictionaryWithoutLosingPreferences()
-        print("ScreenQuickSplitApp: 37 hardware-free tests passed")
+        print("ScreenQuickSplitApp: 38 hardware-free tests passed")
     }
 }
 #endif

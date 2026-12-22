@@ -57,11 +57,12 @@ description is required. Unsupported titles fail before allocating a version.
 The title is read as data from the event JSON, never interpolated into shell code.
 Breaking-change bodies are not used: put `!` in the PR title.
 
-Do not manually bump versions in a PR or push release tags. The automation updates
-the Swift product version/build, both app/helper plists, `pyproject.toml`, and the
-root package version in `uv.lock`, preserving dependency pins. The build number
-increments once per new release. `tools/release_metadata.py --tag v<version>`
-checks the source and bundle identity. Keep bundle IDs and window-owner names stable.
+By default CI applies the title’s bump and increments the build once. To test that
+version locally before merging, run `python3 -B -c 'from tools.release_metadata import ROOT, set_version; set_version(ROOT, "0.5.11", "17")'` (example from 0.5.10 build 16).
+Commit all five updated files: Swift identity, both plists, `pyproject.toml` and
+`uv.lock`. Verify with `python3 -B tools/release_metadata.py --tag v<version>`.
+Use a matching PR title. CI validates the prepared version and build, then uses
+them without another bump. Leave tagging to CI. Keep bundle IDs and owner names stable.
 
 ## GitHub workflows
 
@@ -78,7 +79,7 @@ push workflow once the association is visible.
 The release sequence is:
 
 1. Fetch `main` and confirm the event's merged commit is an ancestor.
-2. Read its current version, apply the title's bump, and make a local release commit.
+2. Validate a version prepared in the merge against its first parent and the PR title. Otherwise, apply the title’s bump to current `main` in a local release commit.
 3. Test and lint that pinned snapshot, then build and verify the signed arm64 DMG.
 4. Atomically push the version update to `main` and an annotated `vMAJOR.MINOR.PATCH`
    tag identifying the PR, merge commit, and source snapshot.
@@ -118,7 +119,8 @@ guarantee of PR merge order. Each job pins the latest `main` snapshot when it st
 so it can include other PRs already merged. The tag always identifies exactly the
 candidate that was tested and built; version bumps follow release execution order.
 
-If another PR merges during the build, only version fields are applied to the new
+A locally prepared version is tagged at the tested merge commit; later commits stay on `main`.
+For an automatic bump, if another PR merges during the build, only version fields are applied to the new
 `main` tip and pushed without force. Its newer code/dependency changes are preserved;
 the release tag still points to the original tested candidate. This produces a
 separate metadata commit on `main` in that race. Conflicting version edits fail

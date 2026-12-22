@@ -9,6 +9,7 @@ final class RetainedSessionBackend: SessionBackend {
     let attachment: any NativeOutputAttachment
     let memory = SessionWindowMemory()
     let input = SessionInputObservation()
+    private let parkedStore = ParkedWindowStore()
     var target: CGDirectDisplayID?
     var splitConfig: SplitConfiguration = .default
     private var targetSerial: UInt32?
@@ -266,7 +267,7 @@ final class RetainedSessionBackend: SessionBackend {
         return SplitConfiguration(numerator: resolved.presentationWidth, denominator: resolved.totalWidth)
     }
 
-    func prepare() async throws {
+    func prepare(_ initialMode: WorkspaceMode) async throws {
         let interval = RendererTrace.begin("Prepare")
         defer { RendererTrace.end("Prepare", interval) }
         guard attachment.available else { throw SplitError("Automatic native attachment is unavailable.") }
@@ -346,10 +347,13 @@ final class RetainedSessionBackend: SessionBackend {
         Diagnostics.record("session-refresh-rate-selected", ["requested_hz": requestedRefreshRate.rawValue,
             "selected_hz": refreshRate.rawValue, "fallback": refreshRate != requestedRefreshRate,
             "physical_output_verified": false])
-        try SessionTopology.configure(desktops, laptop: laptop, mode: .full, resolved: geo,
+        try SessionTopology.configure(desktops, laptop: laptop, mode: initialMode, resolved: geo,
                                        refreshRate: refreshRate, laptopOrigin: laptopOrigin, checkAttachment: {})
         try await requirePreparationTarget(target, stage: "topology-configured")
-        try await memory.initialPlacement(dell: target, presentation: desktops[0].id)
+        let parked = initialMode == .split ? parkedStore.consume(monitorSerial: serial) : []
+        try await memory.initialPlacement(dell: target, presentation: desktops[0].id,
+                                          privateDesktop: initialMode == .split ? desktops[1].id : nil,
+                                          laptop: laptop, physicalWidth: geo.totalWidth, parked: parked)
         try publication.require(preparationLease)
         try await requirePreparationTarget(target, stage: "windows-placed")
         guard let screen = NSScreen.screens.first(where: {
@@ -377,15 +381,17 @@ final class RetainedSessionBackend: SessionBackend {
         }
         try publication.require(preparationLease)
         outputAcquired = true
-        if SessionTopology.observed(desktops, laptop: laptop, resolved: geo, refreshRate: refreshRate) != .full {
-            try SessionTopology.configure(desktops, laptop: laptop, mode: .full, resolved: geo,
+        if SessionTopology.observed(desktops, laptop: laptop, resolved: geo, refreshRate: refreshRate) != initialMode {
+            try SessionTopology.configure(desktops, laptop: laptop, mode: initialMode, resolved: geo,
                                            refreshRate: refreshRate, laptopOrigin: laptopOrigin) {
                 guard self.attachment.isBound(window: window, to: target) else {
                     throw SplitError("Native attachment was lost during initial arrangement.")
                 }
             }
         }
-        try await memory.initialPlacement(dell: target, presentation: desktops[0].id)
+        try await memory.initialPlacement(dell: target, presentation: desktops[0].id,
+                                          privateDesktop: initialMode == .split ? desktops[1].id : nil,
+                                          laptop: laptop, physicalWidth: geo.totalWidth, parked: parked)
         try publication.require(preparationLease)
         // Attachment may move the carrier as the target leaves the desktop set.
         // Verify ownership here; positionCarrier below restores/validates geometry.
@@ -396,12 +402,15 @@ final class RetainedSessionBackend: SessionBackend {
         try ensureAttachment()
         try await wait {
             try self.publication.require(preparationLease)
-            return SessionTopology.observed(self.desktops, laptop: laptop, resolved: geo, refreshRate: self.refreshRate) == .full
+            return SessionTopology.observed(self.desktops, laptop: laptop, resolved: geo, refreshRate: self.refreshRate) == initialMode
         }
-        try await publish(.full)
-        if let current = SessionTopology.layout(desktops, laptop: laptop, resolved: geo, refreshRate: refreshRate) {
-            arrangements.record(current)
+        guard let current = currentLayout(), current.mode == initialMode else {
+            throw SplitError("The initial display layout could not be verified.")
         }
+        arrangements.record(current)
+        laptopOrigin = current.laptop.origin
+        view.privateFirst = current.privateFirst
+        try await publish(initialMode)
     }
 
     private func ensureAttachment() throws {
@@ -725,8 +734,10 @@ final class RetainedSessionBackend: SessionBackend {
         let targetAvailable = nativeTargetAvailable(target)
         let useTarget = targetAvailable && CGDisplayIsActive(target) != 0 &&
             CGDisplayIsInMirrorSet(target) == 0 && SessionTopology.screens().contains(target)
+        var evacuatedPrivate: [ParkedWindowRecord] = []
         if !desktops.isEmpty {
-            try await memory.evacuate(desktops: desktops, dell: useTarget ? target : laptop, laptop: laptop)
+            evacuatedPrivate = try await memory.evacuate(desktops: desktops, dell: useTarget ? target : laptop,
+                                                         laptop: laptop, monitorSerial: targetSerial ?? 0)
         }
         // Preserve accepted display-local window coordinates through restoration.
         let physical = useTarget ? [target, laptop] : [laptop]
@@ -778,6 +789,11 @@ final class RetainedSessionBackend: SessionBackend {
             if destinationWasRemoved, let carrier {
                 try attachment.destinationRemoved(window: carrier, from: target)
             } else { throw attachmentFailure }
+        }
+        if attachmentFailure == nil && !externalOutputChanged && !destinationWasRemoved {
+            parkedStore.save(evacuatedPrivate)
+        } else {
+            parkedStore.clear()
         }
         carrier?.close(); carrier = nil; composite = nil
         carrierFrame = nil; carrierNumber = nil

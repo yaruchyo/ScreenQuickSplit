@@ -9,6 +9,7 @@ import argparse
 import hashlib
 import json
 import os
+import plistlib
 import re
 import subprocess
 import sys
@@ -137,12 +138,32 @@ def prepare(event: dict, repository: str, path: Path, root: Path = ROOT) -> dict
     else:
         git("checkout", "--detach", main, root=root)
         base = metadata(root)
-        version = next_version(base["version"], pr["title"])
+        # Only the PR that introduced the prepared version may claim it.
+        parents = git("rev-list", "--parents", "-n", "1", pr["merge"], root=root).split()
+
+        def identity(ref: str) -> tuple[str, str]:
+            xml = git("show", f"{ref}:resources/macos/AppInfo.plist", root=root)
+            info = plistlib.loads(xml.encode())
+            return info["CFBundleShortVersionString"], info["CFBundleVersion"]
+
+        merged = identity(pr["merge"])
+        before = identity(parents[1]) if len(parents) > 1 else merged
+        prepared = before != merged
+        version = next_version(before[0] if prepared else base["version"], pr["title"])
         tag = f"v{version}"
         if git("tag", "--list", tag, root=root) or github_release(repository, tag):
             raise ValueError(f"Version {tag} already exists but is not assigned to this PR")
-        info = set_version(root, version, str(int(base["build"]) + 1))
-        candidate = commit(f"chore(release): {tag} for PR #{pr['pr']}", root)
+        if prepared:
+            if merged != (version, str(int(before[1]) + 1)):
+                raise ValueError("Prepared version or build does not match the PR bump")
+            git("checkout", "--detach", pr["merge"], root=root)
+            info = metadata(root, tag=tag)
+            candidate = pr["merge"]
+            main = candidate
+            base = info
+        else:
+            info = set_version(root, version, str(int(base["build"]) + 1))
+            candidate = commit(f"chore(release): {tag} for PR #{pr['pr']}", root)
         plan = {**pr, **info, "repository": repository, "base": main,
                 "base_version": base["version"], "base_build": base["build"],
                 "candidate": candidate, "build_needed": True, "reserved": False}
@@ -162,8 +183,8 @@ def reserve(plan: dict, root: Path = ROOT) -> None:
         git("fetch", "--no-tags", "origin", "refs/heads/main:refs/remotes/origin/main", root=root)
         main = git("rev-parse", "origin/main", root=root)
         git("merge-base", "--is-ancestor", plan["base"], main, root=root)
-        if main == plan["base"]:
-            target = plan["candidate"]
+        if main == plan["base"] or plan["candidate"] == plan["base"]:
+            target = main if plan["candidate"] == plan["base"] else plan["candidate"]
         else:
             git("checkout", "--detach", main, root=root)
             current = metadata(root)
